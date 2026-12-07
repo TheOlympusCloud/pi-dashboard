@@ -4,13 +4,25 @@ A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an A
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only, so nothing is installed on the Pi. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
 - Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A tap uses the median of the press samples. The tab bar is the only tap target, and each tab is at least 120x56 px.
-- The aggregator is not written yet. Until it exists, the client reads the mock in `mock/dashboard.json`.
+- `aggregator.py` runs on a lab server and serves the JSON. Its Agents page comes from Multica; the other pages still come from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
 ## Screen
 
 A 24 px status bar shows `live`, `connecting` or `offline Nm` and the clock. Below it are 8 rows of 30 px, and a tab bar of 56 px at the bottom, one tab per page (4 at most). A page with more than 8 items shows `+N more` in its last row.
+
+Text uses Terminus Bold from `/usr/share/consolefonts`: `FullGreek-TerminusBold16` (8x16; the only 8x16 charset there with the block glyphs `▀▄▌▐` the agent art uses) and `Uni2-TerminusBold24x12` for the rows.
+
+### Agents page
+
+A page with `agents` (see the contract) is drawn as the scene in `assets/agents`: one character per agent in a temple, with idle, working and blocked frames, a state marker, and the issue the agent is working on. The format is in `assets/agents/README.md`.
+
+- **Only changed cells are redrawn.** The scene is a 60x15 grid of 8x16 cells. Each element (a character, a marker, a task line, an ambient star or flame) has a timeline of frames. A redraw handles only the elements whose frame is due, and repaints only the cells that differ from the screen.
+- **Frame budget:** at most 2 redraws a second (`TICK_MS = 500`). Changes due in the same tick share one flush, and between changes the process sleeps until the next one is due. All frame times in the art are whole seconds, so the scene wakes the process at most once a second while every agent is idle. Nothing animates while another page is shown.
+- **Long task titles** are shown in pages that fit the line, 4 s each, and the issue id stays on every page. A marquee would repaint the whole line on every step.
+- **States:** `working` draws the working loop, `idle` the idle frame, and any other status (for example `offline` or `error`) the blocked frame with the task in red. An agent in the art but missing from the feed shows as idle. Agents without a character in the art are not drawn.
+- If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and the status bar turns red (`offline 3m`). Taps keep working.
 
@@ -39,6 +51,14 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].items[].value` | no | right text, up to 16 characters, in the state colour |
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
 | `pages[].items[].progress` | no | 0–1; draws a bar under the row |
+| `pages[].agents[]` | instead of `items` | makes the page the Agents scene (32 agents at most) |
+| `pages[].agents[].name` | no | matched to the art by name, ignoring case |
+| `pages[].agents[].status` | no | Multica status: `working`, `idle`, anything else counts as blocked |
+| `pages[].agents[].issue`, `.title` | no | the running issue's identifier and title (200 characters at most) |
+
+```json
+{"title": "Agents", "agents": [{"name": "Iris", "status": "working", "issue": "OLYMPUS-1", "title": "Enclosure"}, {"name": "Talos", "status": "idle"}]}
+```
 
 The aggregator decides everything shown: which services, how values are formatted, and when something counts as `warn`. So the Pi never needs a change when a page changes. Tokens stay on the aggregator.
 
@@ -57,6 +77,45 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
 To re-calibrate, tap the four corners of the screen and read the `raw=` values from the log.
+
+## Aggregator
+
+`aggregator.py` runs on a lab server. It uses only the Python standard library (3.11 or newer) and the `multica` CLI. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source yet (Lab, Printer) come from `mock/dashboard.json`.
+
+From Multica it serves each agent's name and status and, for a working agent, the identifier and title of the issue it is running. Nothing else: the aggregator builds those four fields itself, so instructions, MCP config, comments and every other field stay on the server. So does the token. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. If a poll fails, it keeps serving the last good data and logs the error once.
+
+Install it as the user that will run it, without root:
+
+1. Install the `multica` CLI on the server.
+2. From a checkout, copy the files over:
+
+   ```sh
+   ssh user@server 'mkdir -p ~/pi-dashboard/mock ~/.config/systemd/user'
+   scp aggregator.py deploy/aggregator.env user@server:pi-dashboard/
+   scp mock/dashboard.json user@server:pi-dashboard/mock/
+   scp deploy/pi-dashboard-aggregator.service user@server:.config/systemd/user/
+   ```
+
+3. On the server, fill in `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` in `~/pi-dashboard/aggregator.env`.
+4. Create a personal access token (`mul_...`) in Multica, then store it on the server. The token is typed at a hidden prompt, so it never reaches the shell history or the process list:
+
+   ```sh
+   install -d -m 700 ~/.config/pi-dashboard
+   (umask 077; read -rsp 'Multica token: ' t; echo; printf 'MULTICA_TOKEN=%s\n' "$t" > ~/.config/pi-dashboard/multica.env)
+   ```
+
+   A Multica token can do whatever its account can. For a hard read-only boundary, create it from a separate Multica account with the least rights that still lists the agents.
+5. Start it, and let it start at boot:
+
+   ```sh
+   loginctl enable-linger "$USER"
+   systemctl --user daemon-reload && systemctl --user enable --now pi-dashboard-aggregator
+   curl -s localhost:8080/dashboard.json
+   ```
+
+6. On the Pi, set `DASH_URL=http://<server>:8080/dashboard.json` in `~/pi-dashboard/dashboard.env` and run `systemctl --user restart pi-dashboard`.
+
+Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 
 ## Pi changes
 
@@ -80,6 +139,17 @@ These are the dashboard process's own numbers, measured with `/proc/<pid>/scheds
 | Active: every visible row changes on every 10 s poll | 0.53 % | 11.0 MB |
 | Stress: 1 s poll, every row changes every second | 4.9 % | 11.0 MB |
 
+With the Agents page (120 s windows, read from a local file, 10 s poll):
+
+| Case | CPU | RSS |
+|---|---|---|
+| A rows page shown (Lab), data unchanged | 0.05 % | 11.4 MB |
+| Agents page, every agent idle (only the stars and the flame move) | 0.31 % | 11.6 MB |
+| Agents page, 4 working, 3 long titles paging | 1.77 % | 11.7 MB |
+| Agents page, all 7 working, every title paging | 2.74 % | 11.7 MB |
+
+On the B+ each redraw costs about 3 ms of CPU, however few cells change, so one ambient change a second costs about 0.3 %. The ambient timings are set in `assets/agents/tools/make_scene.py`.
+
 | Draw | Time |
 |---|---|
 | Start-up to first frame | ~1 s (interpreter 0.5 s, imports 0.1–0.35 s, fonts 50 ms, first draw 300 ms) |
@@ -87,10 +157,13 @@ These are the dashboard process's own numbers, measured with `/proc/<pid>/scheds
 | Full redraw (tab switch) | ~180 ms |
 | One row | ~16 ms |
 | Status bar (clock) | ~10 ms |
+| Agents page, full scene (tab switch) | 125 ms, 400 ms the first time (cold glyph cache) |
 
 ## Development
 
 ```sh
 python3 -m unittest        # tests, standard library only
 uvx ruff check . && uvx ruff format --check .
+shellcheck deploy/*.sh
+python3 assets/agents/tools/preview.py --check --font /usr/share/consolefonts/FullGreek-TerminusBold16.psf.gz
 ```
