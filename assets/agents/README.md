@@ -17,7 +17,7 @@ All images are binary PBM (P4): a set bit is drawn in `ink`, a clear bit in `pap
 
 ## How the panel is drawn
 
-All positions in the manifest are in pixels, relative to `panel` (480x240 px, below the status bar). Text uses the client's small font, 8x16 px cells.
+All positions in the manifest are in pixels, relative to `panel` (480x240 px, centred on the client's 480x320 screen, which shows no bars). Text uses the client's small font, 8x16 px cells.
 
 - **Scene state:** `working` if any agent is working, otherwise `blocked` if any agent is blocked, otherwise `idle`.
 - **On a state change,** draw the state's full `image` once.

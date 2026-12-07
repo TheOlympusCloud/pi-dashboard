@@ -5,8 +5,9 @@ Standard library only. Draws into a back buffer and copies just the changed
 bands into the mmapped framebuffer; fbtft's deferred I/O then sends only those
 lines over SPI. Between updates the process sleeps in select().
 
-The Agents page is a 1-bit scene (assets/agents): only the lines that changed
-are repainted, at most once per TICK_MS, and only while it is shown.
+Every page fills the screen; a horizontal swipe moves to the next or previous
+page. The Agents page is a 1-bit scene (assets/agents): only the lines that
+changed are repainted, at most once per TICK_MS, and only while it is shown.
 """
 
 import json
@@ -21,9 +22,10 @@ import time
 import zlib
 
 W, H = 480, 320
-STATUS_H, ROW_H, ROWS = 24, 30, 8
-TABS_Y = STATUS_H + ROW_H * ROWS
-MAX_TABS = 4
+ROW_H, ROWS = 32, 10
+MAX_PAGES = 4
+SWIPE_PX = 80  # horizontal travel that turns a press into a page change
+BADGE = (W - 12, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable
 FB_NAME, TOUCH_NAME = "fb_hx8357d", "stmpe-ts"
 SMALL_FONT, BIG_FONT = (
     f"/usr/share/consolefonts/{n}.psf.gz" for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12")
@@ -39,7 +41,7 @@ def rgb565(r, g, b):
     return ((r >> 3) << 11 | (g >> 2) << 5 | b >> 3).to_bytes(2, "little")
 
 
-BG, BAR_BG, ACTIVE = rgb565(12, 12, 14), rgb565(32, 34, 38), rgb565(40, 80, 150)
+BG = rgb565(12, 12, 14)
 LINE, TRACK = rgb565(36, 36, 40), rgb565(60, 60, 66)
 FG, GREY = rgb565(235, 235, 235), rgb565(130, 130, 136)
 GREEN, BLUE, AMBER, RED = rgb565(76, 175, 80), rgb565(66, 150, 243), rgb565(255, 179, 0), rgb565(244, 67, 54)
@@ -173,7 +175,7 @@ def normalise(doc):
     agents is None, or ((name, status, issue, title), ...) for an Agents page; its items mirror the agents as rows.
     """
     pages = []
-    for p in doc["pages"][:MAX_TABS]:
+    for p in doc["pages"][:MAX_PAGES]:
         agents, raw = None, p.get("items")
         if "agents" in p:
             agents = tuple(
@@ -200,7 +202,7 @@ def normalise(doc):
 
 
 class Touch:
-    """Turns evdev events from the resistive panel into taps at screen coordinates."""
+    """Turns evdev events from the resistive panel into presses: (start, end) at screen coordinates."""
 
     def __init__(self, cal, w, h):
         self.cal, self.w, self.h = cal, w, h
@@ -216,10 +218,11 @@ class Touch:
         elif etype == EV_KEY and code == BTN_TOUCH:
             samples, self.samples = self.samples, ([] if value else None)
             if not value and samples:
-                # the median drops the noisy first and last samples of a resistive press
-                mid = len(samples) // 2
-                self.raw = sorted(s[0] for s in samples)[mid], sorted(s[1] for s in samples)[mid]
-                return self.map(*self.raw)
+                # a resistive press is noisy at both ends: drop the first and last sample, take each quarter's median
+                inner = samples[1:-1] if len(samples) > 2 else samples
+                k = max(1, len(inner) // 4)
+                self.raw = _median(inner[:k]), _median(inner[-k:])
+                return self.map(*self.raw[0]), self.map(*self.raw[1])
         elif etype == EV_SYN and self.samples is not None:
             if code == SYN_DROPPED:
                 self.samples = None
@@ -236,6 +239,11 @@ class Touch:
         return min(max(x, 0), self.w - 1), min(max(y, 0), self.h - 1)
 
 
+def _median(points):
+    mid = len(points) // 2
+    return sorted(p[0] for p in points)[mid], sorted(p[1] for p in points)[mid]
+
+
 def iter_events(data):
     for _, _, etype, code, value in EV.iter_unpack(data):
         yield etype, code, value
@@ -247,29 +255,24 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, small, big, panel=None):
-        self.s, self.small, self.big, self.panel = screen, small, big, panel
+    def __init__(self, screen, font, panel=None):
+        self.s, self.font, self.panel = screen, font, panel
         self.pages, self.page = [], 0
-        self.ok_at, self.failing = None, False
+        self.failing, self.badge = False, False
         self.drawn = {}
 
     def set_data(self, pages, now):
-        self.pages, self.ok_at, self.failing = pages, now, False
+        self.pages, self.failing = pages, False
         self.page = min(self.page, len(pages) - 1)
 
     def set_error(self):
         self.failing = True
 
-    def status(self, now):
-        if not self.failing:
-            return ("live", GREEN) if self.ok_at is not None else ("connecting", AMBER)
-        if self.ok_at is None:
-            return "offline", RED
-        return f"offline {int(now - self.ok_at) // 60}m", RED
-
-    def tap(self, x, y):
-        if y >= TABS_Y and self.pages:
-            self.page = min(x * len(self.pages) // self.s.w, len(self.pages) - 1)
+    def swipe(self, start, end):
+        """A press from start to end: swiping left shows the next page, right the previous; pages wrap around."""
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        if self.pages and abs(dx) >= SWIPE_PX and abs(dx) > abs(dy):
+            self.page = (self.page + (1 if dx < 0 else -1)) % len(self.pages)
 
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
@@ -285,40 +288,37 @@ class Dashboard:
             return f"+{len(items) - ROWS + 1} more", "", "", None
         return items[i] if i < len(items) else None
 
-    def draw(self, now, clock):
+    def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents = self.agents()
-        bands = [(0, STATUS_H, (*self.status(now), clock), self._status)]
-        if agents is None:
-            bands += [(STATUS_H + i * ROW_H, STATUS_H + (i + 1) * ROW_H, self.row(i), self._row) for i in range(ROWS)]
-        bands.append((TABS_Y, self.s.h, (tuple(p[0] for p in self.pages), self.page), self._tabs))
-        done = []
-        for y0, y1, key, paint in bands:
-            if self.drawn.get(y0, _UNDRAWN) != key:
-                paint(y0, y1, key)
-                self.s.flush(y0, y1)
-                self.drawn[y0] = key
-                done.append((y0, y1))
+        agents, done = self.agents(), []
+        if self.badge and not self.failing:  # back online: repaint what the mark covers
+            self.badge = False
+            self.drawn.pop(0, None)
+            if self.panel:
+                self.panel.reset()
         if agents is None:
             if self.panel:
                 self.panel.reset()
+            for i in range(ROWS):
+                y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
+                if self.drawn.get(y0, _UNDRAWN) != key:
+                    self._row(y0, y1, key)
+                    self.s.flush(y0, y1)
+                    self.drawn[y0] = key
+                    done.append((y0, y1))
         else:
-            for i in range(ROWS):  # the scene covers the rows: repaint them when a rows page comes back
-                self.drawn.pop(STATUS_H + i * ROW_H, None)
+            self.drawn.clear()  # the scene covers the rows: repaint them when a rows page comes back
             done += self.panel.draw(agents, now)
+        x, y, w, h = BADGE
+        if self.failing and (not self.badge or any(y0 < y + h and y < y1 for y0, y1 in done)):
+            self.s.fill(x, y, w, h, RED)
+            self.s.flush(y, y + h)
+            self.badge = True
+            done.append((y, y + h))
         return done
 
-    def _status(self, y0, y1, key):
-        text, color, clock = key
-        s, f = self.s, self.small
-        top = y0 + (y1 - y0 - f.h) // 2
-        s.fill(0, y0, s.w, y1 - y0, BAR_BG)
-        s.fill(8, y0 + 8, 8, 8, color)
-        s.text(24, top, text, f, color, BAR_BG)
-        s.text(s.w - 8 - len(clock) * f.w, top, clock, f, FG, BAR_BG)
-
     def _row(self, y0, y1, item):
-        s, f = self.s, self.big
+        s, f = self.s, self.font
         s.fill(0, y0, s.w, y1 - y0, BG)
         if item is None:
             return
@@ -327,28 +327,18 @@ class Dashboard:
         value = value[:16]
         vx = s.w - 10 - len(value) * f.w
         s.fill(0, y0 + 2, 6, y1 - y0 - 5, color)
-        s.text(vx, y0 + 2, value, f, color, BG)
-        s.text(14, y0 + 2, name[: max(0, (vx - 14 - f.w) // f.w)], f, FG, BG)
+        s.text(vx, y0 + 3, value, f, color, BG)
+        s.text(14, y0 + 3, name[: max(0, (vx - 14 - f.w) // f.w)], f, FG, BG)
         if progress is not None:
             s.fill(14, y1 - 4, s.w - 24, 3, TRACK)
             s.fill(14, y1 - 4, int((s.w - 24) * progress), 3, color)
         s.fill(0, y1 - 1, s.w, 1, LINE)
 
-    def _tabs(self, y0, y1, key):
-        titles, active = key
-        s, f = self.s, self.big
-        s.fill(0, y0, s.w, y1 - y0, BAR_BG)
-        for i, title in enumerate(titles):
-            x0, x1 = i * s.w // len(titles), (i + 1) * s.w // len(titles)
-            bg, fg = (ACTIVE, FG) if i == active else (BAR_BG, GREY)
-            title = title[: (x1 - x0 - 8) // f.w]
-            s.fill(x0 + 3, y0 + 4, x1 - x0 - 6, y1 - y0 - 8, bg)
-            s.text((x0 + x1 - len(title) * f.w) // 2, y0 + (y1 - y0 - f.h) // 2, title, f, fg, bg)
-
 
 class Art:
     """Agents scene assets in the format of assets/agents/README.md, turned into RGB565 screen lines.
 
+    The panel spans the screen's width from line y to end; the scene fills its top and the text starts at text_y.
     scenes[state] is the scene as full-width lines; loop is (first line, frames, frame ms) for the part of the
     working scene that moves, each frame the full-width lines it covers. labels are (name, NAME, x, y) and task is
     (x, y, chars, cycle ms), all on screen. Raises ValueError for anything that would draw wrongly.
@@ -359,12 +349,13 @@ class Art:
         panel, scene, cell = m["panel"], m["scene"], m["font"]
         if (cell["cell_w"], cell["cell_h"]) != (font.w, font.h):
             raise ValueError(f"the art is laid out in {cell['cell_w']}x{cell['cell_h']} cells, not {font.w}x{font.h}")
-        if (panel["x"], panel["y"], panel["w"], panel["h"]) != (0, STATUS_H, W, TABS_Y - STATUS_H):
-            raise ValueError(f"the panel {panel} is not the space between the status bar and the tabs")
+        if (panel["x"], panel["w"]) != (0, W) or not 0 <= panel["y"] <= H - panel["h"]:
+            raise ValueError(f"the panel {panel} is not the screen's full width on the screen")
         if (scene["x"], scene["y"], scene["w"]) != (0, 0, W) or not 0 < scene["h"] <= panel["h"]:
             raise ValueError("the scene must fill the panel's width from its top")
         colors = {k: rgb565(*v) for k, v in m["colors"].items()}
         paper, ink, h = colors["paper"], colors["ink"], scene["h"]
+        self.y, self.end, self.text_y = panel["y"], panel["y"] + panel["h"], panel["y"] + h
         bits = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
 
         def lines(path, w, h):
@@ -390,8 +381,8 @@ class Art:
 
         def place(box, chars, what):
             """Screen position of a text box, which must lie in the panel below the scene."""
-            bx, by = box["x"], box["y"] + STATUS_H
-            if not (0 <= bx and bx + chars * font.w <= W and STATUS_H + h <= by and by + font.h <= TABS_Y):
+            bx, by = box["x"], box["y"] + self.y
+            if not (0 <= bx and bx + chars * font.w <= W and self.text_y <= by and by + font.h <= self.end):
                 raise ValueError(f"{what} is not in the panel below the scene")
             return bx, by
 
@@ -406,7 +397,7 @@ class Art:
         if any(m["labels"].get(s) not in looks for s in ("idle", "working", "blocked")):
             raise ValueError(f"labels {m['labels']} need a colour for idle, working and blocked")
         self.looks = {s: looks[m["labels"][s]] for s in ("idle", "working", "blocked")}
-        self.paper, self.ink, self.text_y = paper, ink, STATUS_H + h
+        self.paper, self.ink = paper, ink
 
 
 def task_line(agent, width):
@@ -465,20 +456,25 @@ class Panel:
         self.wake = min(due) / 1000 if due else None
 
         bands = []
+        if self.shown is None:  # the screen around the panel
+            for y0, y1 in ((0, art.y), (art.end, H)):
+                if y0 < y1:
+                    self.s.fill(0, y0, W, y1 - y0, art.paper)
+                    bands.append((y0, y1))
         changed = [i for i, x in enumerate(lines) if self.shown is None or x != self.shown[i]]
         self.shown = lines
         if changed:
             y0, y1 = changed[0], changed[-1] + 1
-            self.s.lines(STATUS_H + y0, lines[y0:y1])
-            bands.append((STATUS_H + y0, STATUS_H + y1))
+            self.s.lines(art.y + y0, lines[y0:y1])
+            bands.append((art.y + y0, art.y + y1))
         if (looks, task) != self.text:
             self.text = looks, task
             s, f, (x, y, chars, _) = self.s, self.font, art.task
-            s.fill(0, art.text_y, W, TABS_Y - art.text_y, art.paper)
+            s.fill(0, art.text_y, W, art.end - art.text_y, art.paper)
             for (_, name, lx, ly), look in zip(art.labels, looks):
                 s.text(lx, ly, name, f, *art.looks[look])
             s.text(x + (chars - len(task)) * f.w // 2, y, task, f, art.ink, art.paper)
-            bands.append((art.text_y, TABS_Y))
+            bands.append((art.text_y, art.end))
         for y0, y1 in bands:
             self.s.flush(y0, y1)
         return bands
@@ -521,7 +517,7 @@ def main():
         print(f"agent art not loaded: {type(e).__name__}: {e}", flush=True)
         panel = None
 
-    dash, touch = Dashboard(screen, small, big, panel), Touch(cal, W, H)
+    dash, touch = Dashboard(screen, big, panel), Touch(cal, W, H)
     next_poll, was_ok = 0.0, None
     while True:
         now = time.monotonic()
@@ -537,15 +533,15 @@ def main():
             if ok != was_ok:
                 print(f"aggregator {why}", flush=True)
                 was_ok = ok
-        dash.draw(time.monotonic(), time.strftime("%H:%M"))
+        dash.draw(time.monotonic())
         now, frame = time.monotonic(), dash.next_frame()
-        wait = min(next_poll - now, 60.2 - time.time() % 60, 60 if frame is None else frame - now + 0.001)
+        wait = min(next_poll - now, 60 if frame is None else frame - now + 0.001)
         if select.select([touch_fd], [], [], max(wait, 0))[0]:
             for ev in iter_events(os.read(touch_fd, EV.size * 64)):
                 p = touch.feed(*ev)
                 if p:
-                    dash.tap(*p)
-                    print(f"tap raw={touch.raw} screen={p} page={dash.page}", flush=True)
+                    dash.swipe(*p)
+                    print(f"press raw={touch.raw} screen={p} page={dash.page}", flush=True)
 
 
 if __name__ == "__main__":

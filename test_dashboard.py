@@ -173,15 +173,20 @@ class TouchTest(unittest.TestCase):
         out.append(touch.feed(self.EV_SYN, 0, 0))
         return [p for p in out if p]
 
-    def test_tap_maps_median_sample_with_swap_and_inversion(self):
+    def test_press_gives_start_and_end_without_the_noisy_first_and_last_samples(self):
         # swap axes, raw y 0..1000 -> x 0..100, raw x 1000..0 -> y 0..50
         touch = d.Touch((0, 1000, 1000, 0, 1), 100, 50)
-        taps = self.press(touch, [(1000, 0), (900, 500), (880, 520), (870, 510), (0, 999)])
-        self.assertEqual(taps, [(51, 6)])
+        presses = self.press(touch, [(1000, 0), (900, 500), (880, 520), (870, 510), (860, 530), (0, 999)])
+        self.assertEqual(presses, [((50, 5), (53, 7))])
 
-    def test_tap_is_clamped_to_screen(self):
+    def test_long_press_takes_the_median_of_each_quarter(self):
+        touch = d.Touch((0, 100, 0, 100, 0), 100, 100)
+        samples = [(0, 0)] + [(10, 50), (12, 50), (90, 50), (11, 50), (60, 50), (80, 50), (5, 50), (81, 50)] + [(0, 0)]
+        self.assertEqual(self.press(touch, samples), [((12, 50), (81, 50))])
+
+    def test_press_is_clamped_to_screen(self):
         touch = d.Touch((100, 200, 100, 200, 0), 100, 50)
-        self.assertEqual(self.press(touch, [(0, 4095)]), [(0, 49)])
+        self.assertEqual(self.press(touch, [(0, 4095)]), [((0, 49), (0, 49))])
 
     def test_release_without_samples_is_ignored(self):
         touch = d.Touch((0, 100, 0, 100, 0), 100, 100)
@@ -210,61 +215,90 @@ class DashboardTest(unittest.TestCase):
         self.fb = bytearray(d.W * d.H * 2)
         self.screen = d.Screen(d.W, d.H, self.fb)
         font = d.Font(psf2([[0b1111] * 4] * 2, 4, 4, {0: "?", 1: "x"}))
-        self.dash = d.Dashboard(self.screen, font, font)
+        self.dash = d.Dashboard(self.screen, font)
 
     def test_first_draw_covers_the_whole_screen(self):
-        bands = self.dash.draw(0, "12:00")
+        bands = self.dash.draw(0)
         self.assertEqual(bands[0][0], 0)
         self.assertEqual(bands[-1][1], d.H)
         self.assertEqual(sum(b - a for a, b in bands), d.H)
+        self.assertEqual(d.ROWS * d.ROW_H, d.H)  # rows fill the screen: no status bar, no tabs
 
     def test_nothing_redraws_when_nothing_changed(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.draw(0, "12:00")
+        self.dash.draw(0)
         self.dash.set_data(self.PAGES, 10)
-        self.assertEqual(self.dash.draw(10, "12:00"), [])
+        self.assertEqual(self.dash.draw(10), [])
 
     def test_changed_item_redraws_only_its_row(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.draw(0, "12:00")
+        self.dash.draw(0)
         changed = [("Lab", (("nas", "up", "ok", None), ("db", "up", "ok", None)), None), self.PAGES[1]]
         self.dash.set_data(changed, 10)
-        row1 = d.STATUS_H + d.ROW_H
-        self.assertEqual(self.dash.draw(10, "12:00"), [(row1, row1 + d.ROW_H)])
+        self.assertEqual(self.dash.draw(10), [(d.ROW_H, 2 * d.ROW_H)])
 
-    def test_clock_change_redraws_only_status_bar(self):
+    def test_swipe_left_shows_the_next_page_and_wraps_around(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.draw(0, "12:00")
-        self.assertEqual(self.dash.draw(1, "12:01"), [(0, d.STATUS_H)])
+        self.dash.draw(0)
+        self.dash.swipe((400, 100), (100, 120))
+        self.assertEqual(self.dash.page, 1)
+        self.assertIn((0, d.ROW_H), self.dash.draw(0))
+        self.dash.swipe((400, 100), (100, 120))
+        self.assertEqual(self.dash.page, 0)
 
-    def test_tap_on_tab_switches_page(self):
+    def test_swipe_right_shows_the_previous_page(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.draw(0, "12:00")
-        self.dash.tap(d.W - 1, d.H - 5)
-        bands = self.dash.draw(0, "12:00")
-        self.assertIn((d.TABS_Y, d.H), bands)
-        self.assertIn((d.STATUS_H, d.STATUS_H + d.ROW_H), bands)
+        self.dash.swipe((100, 100), (100 + d.SWIPE_PX, 100))
         self.assertEqual(self.dash.page, 1)
 
-    def test_tap_on_content_does_nothing(self):
+    def test_taps_short_and_vertical_swipes_do_nothing(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.draw(0, "12:00")
-        self.dash.tap(d.W - 1, d.STATUS_H + 5)
-        self.assertEqual(self.dash.draw(0, "12:00"), [])
+        self.dash.draw(0)
+        for start, end in (((200, 100), (200, 100)), ((200, 100), (200 - d.SWIPE_PX + 1, 100)), ((200, 0), (100, 300))):
+            self.dash.swipe(start, end)
+        self.assertEqual(self.dash.page, 0)
+        self.assertEqual(self.dash.draw(0), [])
 
-    def test_offline_keeps_last_data_and_shows_age(self):
+    def test_swipe_without_data_does_nothing(self):
+        self.dash.swipe((400, 100), (100, 100))
+        self.assertEqual(self.dash.page, 0)
+
+    def badge_pixel(self):
+        x, y, _, _ = d.BADGE
+        return self.fb[(y * d.W + x) * 2 : (y * d.W + x + 1) * 2]
+
+    def test_offline_keeps_last_data_and_marks_the_corner(self):
         self.dash.set_data(self.PAGES, 0)
-        self.assertEqual(self.dash.status(5), ("live", d.GREEN))
-        self.dash.draw(5, "12:00")
+        self.dash.draw(5)
         self.dash.set_error()
-        self.assertEqual(self.dash.status(130), ("offline 2m", d.RED))
-        self.assertEqual(self.dash.draw(130, "12:00"), [(0, d.STATUS_H)])
+        _, y, _, h = d.BADGE
+        self.assertEqual(self.dash.draw(130), [(y, y + h)])
+        self.assertEqual(self.badge_pixel(), d.RED)
         self.assertEqual(self.dash.pages, self.PAGES)
+        self.assertEqual(self.dash.draw(131), [])
 
-    def test_status_before_first_fetch(self):
-        self.assertEqual(self.dash.status(0), ("connecting", d.AMBER))
+    def test_mark_is_cleared_when_data_comes_back(self):
+        self.dash.set_data(self.PAGES, 0)
+        self.dash.draw(0)
         self.dash.set_error()
-        self.assertEqual(self.dash.status(1), ("offline", d.RED))
+        self.dash.draw(10)
+        self.dash.set_data(self.PAGES, 20)
+        self.assertEqual(self.dash.draw(20), [(0, d.ROW_H)])
+        self.assertNotEqual(self.badge_pixel(), d.RED)
+
+    def test_mark_survives_a_repaint_under_it(self):
+        self.dash.set_data(self.PAGES, 0)
+        self.dash.set_error()
+        self.dash.draw(0)
+        self.dash.swipe((400, 100), (100, 100))
+        _, y, _, h = d.BADGE
+        self.assertIn((y, y + h), self.dash.draw(1))  # row 0 changed, so the mark is painted again
+        self.assertEqual(self.badge_pixel(), d.RED)
+
+    def test_offline_before_first_fetch_is_marked(self):
+        self.dash.set_error()
+        self.dash.draw(0)
+        self.assertEqual(self.badge_pixel(), d.RED)
 
     def test_overflowing_page_shows_more_row(self):
         items = tuple((f"s{i}", "up", "ok", None) for i in range(d.ROWS + 3))
@@ -273,14 +307,15 @@ class DashboardTest(unittest.TestCase):
 
     def test_fewer_pages_clamps_current_page(self):
         self.dash.set_data(self.PAGES, 0)
-        self.dash.tap(d.W - 1, d.H - 5)
+        self.dash.swipe((400, 100), (100, 100))
         self.dash.set_data(self.PAGES[:1], 1)
         self.assertEqual(self.dash.page, 0)
 
 
 ART = pathlib.Path(__file__).resolve().with_name("assets") / "agents"
 PAPER, INK, DIM = d.rgb565(0, 0, 0), d.rgb565(255, 255, 255), d.rgb565(128, 128, 128)
-SCENE_H, TEXT_Y = 208, d.STATUS_H + 208  # the test art's scene height and the screen line its text starts on
+PANEL_Y, SCENE_H = 40, 208  # the test art, like the shipped one: a 480x240 panel centred on the screen
+TEXT_Y, PANEL_END = PANEL_Y + SCENE_H, PANEL_Y + 240  # screen lines where its text starts and the panel ends
 
 
 def font16():
@@ -302,7 +337,7 @@ def write_art(root, **changes):
     line 10. The working loop is 16x4 px at 8,10 in 3 frames: frame 0 is the still, 1 adds line 12, 2 adds 12 and 13.
     """
     manifest = {
-        "panel": {"x": 0, "y": 24, "w": 480, "h": 240},
+        "panel": {"x": 0, "y": 40, "w": 480, "h": 240},
         "font": {"name": "test", "cell_w": 8, "cell_h": 16},
         "colors": {"paper": [0, 0, 0], "ink": [255, 255, 255], "dim": [128, 128, 128]},
         "scene": {
@@ -400,7 +435,9 @@ class ArtTest(unittest.TestCase):
             "label past the right edge": {"manifest": {"agents": [{"name": "Hermes", "label": {"x": 440, "y": 208}}]}},
             "task below the panel": {"manifest": {"task": {**manifest["task"], "y": 232}}},
             "unknown label colour": {"manifest": {"labels": {**manifest["labels"], "idle": "grey"}}},
-            "panel not under the status bar": {"manifest": {"panel": {**manifest["panel"], "y": 0}}},
+            "panel off the screen": {"manifest": {"panel": {**manifest["panel"], "y": 81}}},
+            "panel narrower than the screen": {"manifest": {"panel": {**manifest["panel"], "w": 240}}},
+            "panel shorter than the scene": {"manifest": {"panel": {**manifest["panel"], "h": 200}}},
             "scene narrower than the panel": {"manifest": {"scene": {**scene, "w": 240}}},
         }
         for why, change in cases.items():
@@ -437,7 +474,7 @@ class PanelTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def scene_line(self, y):
-        return line(self.screen, d.STATUS_H + y)
+        return line(self.screen, PANEL_Y + y)
 
     def test_scene_is_working_then_blocked_then_idle(self):
         cases = [
@@ -454,8 +491,11 @@ class PanelTest(unittest.TestCase):
                 self.assertEqual([self.scene_line(y) for y in range(SCENE_H)], self.art.scenes[state])
 
     def test_first_draw_paints_the_whole_panel(self):
+        self.screen.buf[:] = b"\x11" * len(self.screen.buf)
         bands = self.panel.draw(self.IDLE, 0)
-        self.assertEqual(bands, [(d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
+        self.assertEqual(bands, [(0, PANEL_Y), (PANEL_END, d.H), (PANEL_Y, TEXT_Y), (TEXT_Y, PANEL_END)])
+        self.assertEqual(line(self.screen, 0), PAPER * d.W)  # the screen around the panel is paper
+        self.assertEqual(line(self.screen, d.H - 1), PAPER * d.W)
 
     def test_nothing_repaints_within_a_frame(self):
         self.panel.draw(self.WORKING, 0)
@@ -463,9 +503,9 @@ class PanelTest(unittest.TestCase):
 
     def test_loop_repaints_only_the_lines_that_changed(self):
         self.panel.draw(self.WORKING, 0)
-        self.assertEqual(self.panel.draw(self.WORKING, 1.0), [(d.STATUS_H + 12, d.STATUS_H + 13)])
-        self.assertEqual(self.panel.draw(self.WORKING, 2.0), [(d.STATUS_H + 13, d.STATUS_H + 14)])
-        self.assertEqual(self.panel.draw(self.WORKING, 3.0), [(d.STATUS_H + 12, d.STATUS_H + 14)])  # back to 0
+        self.assertEqual(self.panel.draw(self.WORKING, 1.0), [(PANEL_Y + 12, PANEL_Y + 13)])
+        self.assertEqual(self.panel.draw(self.WORKING, 2.0), [(PANEL_Y + 13, PANEL_Y + 14)])
+        self.assertEqual(self.panel.draw(self.WORKING, 3.0), [(PANEL_Y + 12, PANEL_Y + 14)])  # back to 0
         self.assertEqual(self.scene_line(12), self.art.scenes["working"][12])
 
     def test_a_late_draw_shows_the_frame_that_is_due(self):
@@ -492,7 +532,7 @@ class PanelTest(unittest.TestCase):
         agents = (("Hermes", "working", "X-1", "fix"), ("Zeus", "idle", "", ""), ("Apollo", "working", "X-2", "go"))
         self.panel.draw(agents, 0)
         self.assertEqual(self.panel.text[1], "HERMES  X-1 fix")
-        self.assertEqual(self.panel.draw(agents, 4.0)[-1], (TEXT_Y, d.TABS_Y))
+        self.assertEqual(self.panel.draw(agents, 4.0)[-1], (TEXT_Y, PANEL_END))
         self.assertEqual(self.panel.text[1], "APOLLO  X-2 go")
         self.panel.draw(agents, 8.0)
         self.assertEqual(self.panel.text[1], "HERMES  X-1 fix")
@@ -521,7 +561,9 @@ class PanelTest(unittest.TestCase):
     def test_reset_repaints_everything(self):
         self.panel.draw(self.IDLE, 0)
         self.panel.reset()
-        self.assertEqual(self.panel.draw(self.IDLE, 0), [(d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
+        self.assertEqual(
+            self.panel.draw(self.IDLE, 0), [(0, PANEL_Y), (PANEL_END, d.H), (PANEL_Y, TEXT_Y), (TEXT_Y, PANEL_END)]
+        )
 
     def test_shipped_loop_repaints_only_its_moving_part(self):
         art = d.Art(str(ART), self.font)
@@ -529,12 +571,12 @@ class PanelTest(unittest.TestCase):
         y, frames, _ = art.loop
         agents = tuple((name.title(), "working", "OLYMPUS-1", "word " * 30) for name, *_ in art.labels)
         panel.draw(agents, 0)
-        allowed = (d.STATUS_H + y, d.STATUS_H + y + len(frames[0]))
+        allowed = (art.y + y, art.y + y + len(frames[0]))
         t = 0.0
         while t < 30:
             t = panel.wake
             for y0, y1 in panel.draw(agents, t):
-                self.assertTrue(allowed[0] <= y0 < y1 <= allowed[1] or y0 >= d.STATUS_H + 208, (y0, y1))
+                self.assertTrue(allowed[0] <= y0 < y1 <= allowed[1] or y0 >= art.text_y, (y0, y1))
 
 
 class AgentsPageTest(unittest.TestCase):
@@ -545,7 +587,7 @@ class AgentsPageTest(unittest.TestCase):
         font = font16()
         self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
         panel = d.Panel(self.screen, font, d.Art(str(write_art(pathlib.Path(self.tmp.name))), font))
-        self.dash = d.Dashboard(self.screen, font, font, panel)
+        self.dash = d.Dashboard(self.screen, font, panel)
         pages = d.normalise(
             {"pages": [{"title": "Lab", "items": [{"name": "nas"}]}, {"title": "Agents", "agents": []}]}
         )
@@ -554,26 +596,33 @@ class AgentsPageTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_agents_tab_draws_the_panel_instead_of_rows(self):
-        self.dash.draw(0, "12:00")
-        self.dash.tap(d.W - 1, d.H - 5)
-        bands = self.dash.draw(0, "12:00")
-        self.assertEqual(bands, [(d.TABS_Y, d.H), (d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
+    def test_agents_page_draws_the_panel_instead_of_rows(self):
+        self.dash.draw(0)
+        self.dash.swipe((100, 100), (400, 100))
+        bands = self.dash.draw(0)
+        self.assertEqual(bands, [(0, PANEL_Y), (PANEL_END, d.H), (PANEL_Y, TEXT_Y), (TEXT_Y, PANEL_END)])
         self.assertEqual(self.dash.next_frame(), 1.0)
 
     def test_back_to_rows_repaints_rows_and_stops_animating(self):
-        self.dash.draw(0, "12:00")
-        self.dash.tap(d.W - 1, d.H - 5)
-        self.dash.draw(0, "12:00")
-        self.dash.tap(0, d.H - 5)
-        bands = self.dash.draw(1, "12:00")
-        self.assertEqual(len(bands), d.ROWS + 1)
+        self.dash.draw(0)
+        self.dash.swipe((100, 100), (400, 100))
+        self.dash.draw(0)
+        self.dash.swipe((100, 100), (400, 100))
+        bands = self.dash.draw(1)
+        self.assertEqual(len(bands), d.ROWS)
         self.assertIsNone(self.dash.next_frame())
-        self.dash.tap(d.W - 1, d.H - 5)
-        self.assertIn((d.STATUS_H, TEXT_Y), self.dash.draw(2, "12:00"))  # panel repaints in full
+        self.dash.swipe((100, 100), (400, 100))
+        self.assertIn((PANEL_Y, TEXT_Y), self.dash.draw(2))  # panel repaints in full
+
+    def test_mark_over_the_panel_is_cleared_when_data_comes_back(self):
+        self.dash.swipe((100, 100), (400, 100))
+        self.dash.set_error()
+        self.dash.draw(0)
+        self.dash.set_data(self.dash.pages, 1)
+        self.assertIn((0, PANEL_Y), self.dash.draw(1))  # the panel repaints what the mark covered
 
     def test_without_art_agents_show_as_rows(self):
-        dash = d.Dashboard(self.screen, font16(), font16())
+        dash = d.Dashboard(self.screen, font16())
         pages = d.normalise({"pages": [{"title": "Agents", "agents": [{"name": "Hermes", "status": "working"}]}]})
         dash.set_data(pages, 0)
         self.assertEqual(dash.row(0), ("Hermes", "working", "busy", None))

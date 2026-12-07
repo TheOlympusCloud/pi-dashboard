@@ -3,16 +3,16 @@
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only, so nothing is installed on the Pi. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
-- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A tap uses the median of the press samples. The tab bar is the only tap target, and each tab is at least 120x56 px.
+- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. Taps do nothing. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample.
 - `aggregator.py` runs on a lab server and serves the JSON. Its Agents page comes from Multica; the other pages still come from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
 ## Screen
 
-A 24 px status bar shows `live`, `connecting` or `offline Nm` and the clock. Below it are 8 rows of 30 px, and a tab bar of 56 px at the bottom, one tab per page (4 at most). A page with more than 8 items shows `+N more` in its last row.
+Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 4 pages are shown, in the order the aggregator sends them.
 
-Text uses Terminus Bold from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the status bar and the Agents page, and `Uni2-TerminusBold24x12` for the rows.
+Text uses Terminus Bold from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page and `Uni2-TerminusBold24x12` for the rows.
 
 ### Agents page
 
@@ -22,10 +22,11 @@ A page with `agents` (see the contract) is drawn as the scene in `assets/agents`
 - **Names** are bright while the agent works, dim while it is idle and inverted while it is blocked. Agents without a name in the art still count for the scene and the task line.
 - **Task line:** `NAME  ISSUE title`, cut to 60 characters with a `~`. It cycles through the agents that have a task, one every 4 s, and starts again from the first when the feed changes. Normally only working agents have a task; while the aggregator is stale every agent shows its "no update from Multica".
 - **Only the lines that changed are redrawn.** The client keeps the scene as screen lines and repaints the band from the first to the last line that differs: the whole scene on a state change, about 185 lines of the moving part on each loop frame. fbtft sends one range of lines per update anyway. The text under the scene is repainted when a name's colour or the task changes. Between changes the process sleeps until the next frame or task is due. Nothing animates while another page is shown or while nobody works.
+- **Placement:** the art's panel is 480x240 px, centred on the screen with paper above and below. Art rendered for the whole 480x320 screen only needs its manifest's `panel` changed.
 - **Frame time:** one loop frame every 150 ms, about 6.7 a second (`loop.frame_ms` in the manifest). The panel cannot show more than about 10 loop frames a second: fbtft waits 40 ms before it sends, and a frame takes about 45 ms over SPI. Frame and task times under `TICK_MS` (100 ms) are rejected.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
-If the aggregator can't be reached or sends something invalid, the last good data stays on screen and the status bar turns red (`offline 3m`). Taps keep working.
+If the aggregator can't be reached or sends something invalid, the last good data stays on screen and a small red square shows in the top right corner until it answers again. Swipes keep working.
 
 ## JSON contract
 
@@ -47,7 +48,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 
 | Field | Required | Meaning |
 |---|---|---|
-| `pages[].title` | yes | tab label; the first 4 pages are shown |
+| `pages[].title` | yes | page name (not drawn); the first 4 pages are shown |
 | `pages[].items[].name` | no | left text |
 | `pages[].items[].value` | no | right text, up to 16 characters, in the state colour |
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
@@ -67,7 +68,7 @@ The aggregator decides everything shown: which services, how values are formatte
 
 1. **One-time root setup**: copy `deploy/pi-setup.sh` to the Pi and run `sudo sh pi-setup.sh`, then `sudo reboot`. See "Pi changes" below.
 2. **Deploy or update** (no root), from a checkout: `deploy/install.sh admin@<pi-address>`. This copies the app to `~/pi-dashboard`, installs the user unit `pi-dashboard.service`, and (re)starts it. `~/pi-dashboard/dashboard.env` is created on the first deploy only, so your settings survive updates.
-3. **Logs**: `journalctl --user-unit pi-dashboard` on the Pi. It logs aggregator state changes and every tap with raw and screen coordinates.
+3. **Logs**: `journalctl --user-unit pi-dashboard` on the Pi. It logs aggregator state changes and every press with the raw and screen coordinates of its start and end.
 
 Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user restart pi-dashboard`.
 
@@ -77,7 +78,7 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 | `DASH_POLL` | `10` | seconds between polls |
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
-To re-calibrate, tap the four corners of the screen and read the `raw=` values from the log.
+To re-calibrate, tap the four corners of the screen and read the `raw=` values from the log (for a tap, start and end are about the same point).
 
 ## Aggregator
 
@@ -159,13 +160,14 @@ The working loop at other frame times (60 s windows, same feed). "Shown" is what
 
 A loop frame costs about 10 ms of CPU in the process and flushes about 185 lines. The scene's screen lines take about 3.5 MB, so RSS is about 15 MB on every page since the halftone scene.
 
+The draw times and the rows-page CPU figures above were measured with the earlier layout: a status bar with a clock, 8 rows of 30 px and a tab bar.
+
 | Draw | Time |
 |---|---|
 | Start-up to first frame | ~1 s (interpreter 0.5 s, imports 0.1–0.35 s, fonts 50 ms, first draw 300 ms) |
 | First full screen (cold glyph cache) | 300 ms |
-| Full redraw (tab switch) | ~180 ms |
+| Full redraw (page switch) | ~180 ms |
 | One row | ~16 ms |
-| Status bar (clock) | ~10 ms |
 | Agents art, loaded at start-up | 420 ms CPU |
 | Agents page, full scene and text (first draw) | 88 ms CPU |
 

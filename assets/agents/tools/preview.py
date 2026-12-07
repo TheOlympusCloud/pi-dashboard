@@ -18,8 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
 FALLBACK_TTF = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 FALLBACK_SIZE = 13
-STATUS_H, TAB_H, SCREEN = 24, 56, (480, 320)
-BAR_BG, ACTIVE, FG, GREEN = (32, 34, 38), (40, 80, 150), (235, 235, 235), (76, 175, 80)
+SCREEN = (480, 320)  # every page is fullscreen: the panel is all the screen shows
 
 # Shown in the previews: scene state -> (agent states, task line)
 DEMO = {
@@ -124,25 +123,12 @@ class Painter:
         img.paste(self.col["paper"], (x, y, x + mask.width, y + mask.height))
         img.paste(self.col["ink"], (x, y), mask)
 
-    def chrome(self, draw):
-        """Stand-ins for the client's status bar and tab bar, which are not part of these assets."""
-        draw.rectangle([0, 0, SCREEN[0] - 1, STATUS_H - 1], fill=BAR_BG)
-        draw.rectangle([8, 8, 15, 15], fill=GREEN)
-        self.text(draw, 24, 4, "live", GREEN, BAR_BG)
-        self.text(draw, SCREEN[0] - 8 - 5 * self.cw, 4, "15:42", FG, BAR_BG)
-        top = SCREEN[1] - TAB_H
-        for i, tab in enumerate(("Lab", "Agents", "Printer")):
-            x0, back = i * 160, ACTIVE if tab == "Agents" else BAR_BG
-            draw.rectangle([x0, top, x0 + 159, SCREEN[1] - 1], fill=back)
-            self.text(draw, x0 + (160 - len(tab) * self.cw) // 2, top + 20, tab, FG, back)
-
     def panel(self, images, state, frame=0):
         from PIL import Image, ImageDraw
 
         man, col = self.man, self.col
         img = Image.new("RGB", SCREEN, col["paper"])
         draw = ImageDraw.Draw(img)
-        self.chrome(draw)
         ox, oy = man["panel"]["x"], man["panel"]["y"]
         scene = man["scene"]
         self.bits(img, images[state], ox + scene["x"], oy + scene["y"])
