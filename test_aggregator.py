@@ -1,0 +1,127 @@
+import json
+import sys
+import threading
+import unittest
+
+import aggregator as a
+import dashboard as d
+
+SECRET = "do-not-leak"
+AGENTS = [
+    {
+        "id": "a1",
+        "name": "Daedalus",
+        "status": "working",
+        "archived_at": None,
+        "instructions": SECRET,
+        "mcp_config": {"token": SECRET},
+        "custom_env_key_count": 3,
+        "description": SECRET,
+    },
+    {"id": "a2", "name": "Atlas", "status": "idle", "archived_at": None, "instructions": SECRET},
+    {"id": "a3", "name": "Old", "status": "idle", "archived_at": "2026-01-01T00:00:00Z"},
+    {"id": "a4", "name": "Talos", "status": "working", "archived_at": None},
+]
+TASKS = {
+    "a1": [
+        {"status": "completed", "issue_id": "i0", "started_at": "2026-12-07T12:00:00Z", "result": SECRET},
+        {"status": "running", "issue_id": "i1", "started_at": "2026-12-07T11:00:00Z", "handoff_note": SECRET},
+        {"status": "running", "issue_id": "i2", "started_at": "2026-12-07T11:30:00Z", "work_dir": SECRET},
+    ],
+    "a4": [{"status": "queued", "issue_id": "i3"}, {"status": "running", "issue_id": None, "chat_session_id": "c1"}],
+}
+ISSUES = {
+    "i1": {"identifier": "OLYMPUS-1", "title": "Older run", "description": SECRET},
+    "i2": {"identifier": "OLYMPUS-2", "title": "Build it " * 40, "description": SECRET},
+}
+
+
+class FakeMultica:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[:2] == ("agent", "list"):
+            return AGENTS
+        if args[:2] == ("agent", "tasks"):
+            return TASKS.get(args[2], [])
+        if args[:2] == ("issue", "get"):
+            return ISSUES[args[2]]
+        raise AssertionError(args)
+
+
+class AgentsPageTest(unittest.TestCase):
+    def test_only_name_status_issue_and_title_leave(self):
+        page = a.agents_page(FakeMultica())
+        self.assertNotIn(SECRET, json.dumps(page))
+        self.assertEqual(
+            page,
+            {
+                "title": "Agents",
+                "agents": [
+                    {"name": "Daedalus", "status": "working", "issue": "OLYMPUS-2", "title": ("Build it " * 40)[:200]},
+                    {"name": "Atlas", "status": "idle"},
+                    {"name": "Talos", "status": "working"},
+                ],
+            },
+        )
+
+    def test_only_working_agents_cost_lookups(self):
+        run = FakeMultica()
+        a.agents_page(run)
+        self.assertEqual([c[:2] for c in run.calls].count(("agent", "tasks")), 2)
+        self.assertEqual(run.calls[-1], ("agent", "tasks", "a4", "--limit", "20"))
+
+
+class DocumentTest(unittest.TestCase):
+    def setUp(self):
+        self.AGENTS = {"title": "Agents", "agents": [{"name": "Iris", "status": "idle"}]}
+
+    def test_replaces_the_static_agents_page_in_place(self):
+        static = [{"title": "Lab", "items": []}, {"title": "Agents", "items": []}, {"title": "Printer", "items": []}]
+        doc = a.document(static, self.AGENTS)
+        self.assertEqual([p["title"] for p in doc["pages"]], ["Lab", "Agents", "Printer"])
+        self.assertIs(doc["pages"][1], self.AGENTS)
+
+    def test_appends_when_there_is_no_static_agents_page(self):
+        self.assertEqual(a.document([], self.AGENTS), {"pages": [self.AGENTS]})
+
+    def test_refresh_keeps_the_last_document_when_multica_fails(self):
+        feed = {"body": b"old"}
+
+        def broken(*args):
+            raise OSError("no route")
+
+        self.assertIsInstance(a.refresh(feed, [], broken), OSError)
+        self.assertEqual(feed["body"], b"old")
+        self.assertIsNone(a.refresh(feed, [], FakeMultica()))
+        self.assertEqual(json.loads(feed["body"])["pages"][0]["agents"][1], {"name": "Atlas", "status": "idle"})
+
+
+class CliTest(unittest.TestCase):
+    def test_runs_the_cli_with_json_output(self):
+        echo = [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"]
+        self.assertEqual(a.multica(echo, "agent", "list"), ["agent", "list", "--output", "json"])
+
+
+class ServerTest(unittest.TestCase):
+    def test_pi_client_reads_the_served_document(self):
+        feed = {"body": b""}
+        a.refresh(feed, [{"title": "Lab", "items": [{"name": "nas"}]}], FakeMultica())
+        srv = a.make_server("127.0.0.1", 0, feed)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            pages = d.normalise(json.loads(d.fetch(f"{url}/dashboard.json", 2)))
+            self.assertEqual([p[0] for p in pages], ["Lab", "Agents"])
+            self.assertEqual(pages[1][2][0], ("Daedalus", "working", "OLYMPUS-2", ("Build it " * 40)[:200]))
+            with self.assertRaises(ValueError):
+                d.fetch(f"{url}/other", 2)  # 404
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

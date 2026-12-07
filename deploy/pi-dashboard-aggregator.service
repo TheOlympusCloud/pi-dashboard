@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi dashboard aggregator
+Documentation=https://github.com/TheOlympusCloud/pi-dashboard
+
+[Service]
+WorkingDirectory=%h/pi-dashboard
+ExecStart=/usr/bin/python3 -I aggregator.py
+EnvironmentFile=%h/pi-dashboard/aggregator.env
+# MULTICA_TOKEN lives only in this file (mode 600), never in the repo or the unit
+EnvironmentFile=%h/.config/pi-dashboard/multica.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
