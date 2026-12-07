@@ -3,8 +3,9 @@ Description=PiTFT dashboard
 Documentation=https://github.com/TheOlympusCloud/pi-dashboard
 
 [Service]
-# -I -S: standard library only, no site-packages (saves ~0.3 MB RSS and startup time on the B+)
-ExecStart=/usr/bin/python3 -I -S %h/pi-dashboard/dashboard.py
+# -E -s -S: standard library only, no environment, user site or site-packages (saves ~0.3 MB RSS and startup
+# time on the B+). Not -I: it would also drop the script's folder, which holds agents_scene.py.
+ExecStart=/usr/bin/python3 -E -s -S %h/pi-dashboard/dashboard.py
 EnvironmentFile=-%h/pi-dashboard/dashboard.env
 Restart=always
 RestartSec=5

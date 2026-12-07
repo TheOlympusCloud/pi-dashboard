@@ -1,16 +1,5 @@
 {
-  "version": 3,
-  "panel": {
-    "x": 0,
-    "y": 40,
-    "w": 480,
-    "h": 240
-  },
-  "font": {
-    "name": "Uni2-TerminusBold16",
-    "cell_w": 8,
-    "cell_h": 16
-  },
+  "version": 4,
   "colors": {
     "paper": [
       0,
@@ -21,13 +10,46 @@
       222,
       214,
       204
-    ],
-    "dim": [
-      104,
-      100,
-      96
     ]
   },
+  "plates": {
+    "idle": "scene/plate_idle.pbm",
+    "working": "scene/plate_working.pbm",
+    "blocked": "scene/plate_blocked.pbm"
+  },
+  "layers": {
+    "halo": {
+      "file": "scene/halo.pbm",
+      "x": 48,
+      "y": 23,
+      "w": 152,
+      "h": 137,
+      "frames": 12
+    },
+    "keys": {
+      "file": "scene/keys.pbm",
+      "x": 192,
+      "y": 140,
+      "w": 168,
+      "h": 68,
+      "frames": 12
+    },
+    "screen": {
+      "x": 284,
+      "y": 56,
+      "w": 92,
+      "h": 82
+    }
+  },
+  "agents": [
+    "Atlas",
+    "Daedalus",
+    "Iris",
+    "Argus",
+    "Talos",
+    "Ariadne",
+    "Janus"
+  ],
   "scene": {
     "x": 0,
     "y": 0,
@@ -55,74 +77,5 @@
         }
       }
     }
-  },
-  "labels": {
-    "idle": "dim",
-    "working": "ink",
-    "blocked": "inverted"
-  },
-  "task": {
-    "x": 0,
-    "y": 224,
-    "chars": 60,
-    "cycle_ms": 4000
-  },
-  "agents": [
-    {
-      "name": "Atlas",
-      "label": {
-        "x": 32,
-        "y": 208,
-        "chars": 5
-      }
-    },
-    {
-      "name": "Daedalus",
-      "label": {
-        "x": 88,
-        "y": 208,
-        "chars": 8
-      }
-    },
-    {
-      "name": "Iris",
-      "label": {
-        "x": 168,
-        "y": 208,
-        "chars": 4
-      }
-    },
-    {
-      "name": "Argus",
-      "label": {
-        "x": 216,
-        "y": 208,
-        "chars": 5
-      }
-    },
-    {
-      "name": "Talos",
-      "label": {
-        "x": 272,
-        "y": 208,
-        "chars": 5
-      }
-    },
-    {
-      "name": "Ariadne",
-      "label": {
-        "x": 328,
-        "y": 208,
-        "chars": 7
-      }
-    },
-    {
-      "name": "Janus",
-      "label": {
-        "x": 400,
-        "y": 208,
-        "chars": 5
-      }
-    }
-  ]
+  }
 }

@@ -12,18 +12,19 @@ Why no pygame: on this board it needs SDL2 from apt (root) before it can even im
 
 Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 4 pages are shown, in the order the aggregator sends them.
 
-Text uses Terminus Bold from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page and `Uni2-TerminusBold24x12` for the rows.
+Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows.
 
 ### Agents page
 
-A page with `agents` (see the contract) is drawn as the scene in `assets/agents`: a black-and-white halftone picture of a small pet at a computer, the agent names under it and one task line. The format is in `assets/agents/README.md`.
+A page with `agents` (see the contract) is drawn as a fullscreen animated scene (`agents_scene.py`, art in `assets/agents`): a black-and-white halftone pet at its desk in front of a computer, with one nameplate per agent on the desk.
 
-- **One scene for all agents:** `working` while any agent works (the pet types, a 12-frame loop), otherwise `blocked` while any agent is blocked (it stares at a warning), otherwise `idle` (it sleeps). `working` and `idle` are Multica statuses; any other status (for example `offline`, `error` or the aggregator's `unknown`) counts as blocked. An agent in the art but missing from the feed counts as idle. An empty feed means there is no data yet, so it counts as blocked.
-- **Names** are bright while the agent works, dim while it is idle and inverted while it is blocked. Agents without a name in the art still count for the scene and the task line.
-- **Task line:** `NAME  ISSUE title`, cut to 60 characters with a `~`. It cycles through the agents that have a task, one every 4 s, and starts again from the first when the feed changes. Normally only working agents have a task; while the aggregator is stale every agent shows its "no update from Multica".
-- **Only the lines that changed are redrawn.** The client keeps the scene as screen lines and repaints the band from the first to the last line that differs: the whole scene on a state change, about 185 lines of the moving part on each loop frame. fbtft sends one range of lines per update anyway. The text under the scene is repainted when a name's colour or the task changes. Between changes the process sleeps until the next frame or task is due. Nothing animates while another page is shown or while nobody works.
-- **Placement:** the art's panel is 480x240 px, centred on the screen with paper above and below. Art rendered for the whole 480x320 screen only needs its manifest's `panel` changed.
-- **Frame time:** one loop frame every 150 ms, about 6.7 a second (`loop.frame_ms` in the manifest). The panel cannot show more than about 10 loop frames a second: fbtft waits 40 ms before it sends, and a frame takes about 45 ms over SPI. Frame and task times under `TICK_MS` (100 ms) are rejected.
+- **Mood:** `working` while any agent works, otherwise `blocked` while any agent is blocked, otherwise `idle`. `working` and `idle` are Multica statuses; any other status (for example `offline` or `error`) counts as blocked. An agent in the art but missing from the feed counts as idle.
+- **Acts:** the pet is never on a loop. A director picks its next act at random for the mood, never one of the last three, with a natural pause in between. While working it types code in bursts (fixing the odd typo), reads the current task, runs tests (sometimes one fails and it fixes it), builds, commits and pushes, reviews diffs, greps, tails logs, deploys, benchmarks, refactors, reads docs, debugs, thinks until a light bulb appears, checks on the team's nameplates, stretches, sneezes, daydreams and takes coffee breaks. While blocked it raises the alarm, frets, pings and retries the agent it waits on, sighs and asks for a hand. While idle it dozes, snores, dreams, mumbles, yawns, hiccups, rolls over, follows a firefly and keeps one eye open.
+- **Reactions:** a change in the feed interrupts the act. The pet wakes up and powers on its monitor when work starts, lights the agent's nameplate and says what it is on; cheers with confetti when an agent finishes; raises the alarm when one is blocked and sighs with relief when it is free again; yawns and switches the monitor off when everyone is idle; and shows static when the feed is lost. A burst of changes plays its first three reactions; the nameplates show the rest.
+- **Always running:** blinks (sometimes double), glances, the halo's glow sweeping round the ring now and then (and spinning on cue), lit keys while typing, puffs of steam from the mug, the monitor's breathing power light while idle, blinking plates of blocked agents.
+- **Nameplates:** lit while the agent works, dotted while it is idle, framed and blinking while it is blocked. Agents without a nameplate still count for the mood and the task.
+- **Drawing:** layers of 1-bit sprites over the mood's plate, composed line by line. Only lines that changed are repainted, only the bytes from their first to their last changed pixel are converted to RGB565, and each draw flushes one band. Changes due within 100 ms (`TICK_MS`) share a draw, so the scene draws at most 10 times a second, the most the panel shows.
+- **No data yet, or a stale aggregator** (every agent `unknown`) is one "lost the feed" reaction, not one per agent.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and a small red square shows in the top right corner until it answers again. Swipes keep working.
@@ -143,22 +144,13 @@ These are the dashboard process's own numbers, measured with `/proc/<pid>/scheds
 
 With the Agents page (120 s windows, read from a local file, 10 s poll). "All tasks" adds the kernel, including fbtft sending the lines over SPI.
 
-| Case | Process CPU | All tasks | RSS |
-|---|---|---|---|
-| Agents page, every agent idle (still scene) | 0.06 % | 0.22 % | 15.2 MB |
-| Agents page, 4 working (loop at 500 ms a frame, task line cycling) | 2.0 % | 3.5 % | 15.2 MB |
-
-The working loop at other frame times (60 s windows, same feed). "Shown" is what reached the panel, from the SPI byte count:
-
-| Frame time | Drawn | Shown | Process CPU | All tasks |
+| Case | Process CPU | All tasks | Lines sent | RSS |
 |---|---|---|---|---|
-| 250 ms | 4 /s | 4 /s | 3.3 % | 6.4 % |
-| 200 ms | 5 /s | 5 /s | 3.8 % | 7.6 % |
-| 150 ms (default) | 6.7 /s | 6.7 /s | 4.9 % | 9.6 % |
-| 100 ms | 10 /s | 10 /s | 7.7 % | 14.8 % |
-| 67 ms | 15 /s | 10 /s | 10.2 % | 17.3 % |
+| Agents page, 4 working, 1 blocked | 8.1 % | 9.9 % | 440 /s | 14.6 MB |
+| Agents page, 1 blocked, the rest idle | 3.2 % | 4.0 % | 164 /s | 12.7 MB |
+| Agents page, every agent idle | 1.6 % | 2.4 % | 145 /s | 11.4 MB |
 
-A loop frame costs about 10 ms of CPU in the process and flushes about 185 lines. The scene's screen lines take about 3.5 MB, so RSS is about 15 MB on every page since the halftone scene.
+The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 
 The draw times and the rows-page CPU figures above were measured with the earlier layout: a status bar with a clock, 8 rows of 30 px and a tab bar.
 
@@ -168,8 +160,8 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 | First full screen (cold glyph cache) | 300 ms |
 | Full redraw (page switch) | ~180 ms |
 | One row | ~16 ms |
-| Agents art, loaded at start-up | 420 ms CPU |
-| Agents page, full scene and text (first draw) | 88 ms CPU |
+| Agents scene: imports, fonts and art at start-up | 400 ms CPU |
+| Agents scene, first full draw | 150 ms CPU |
 
 ## Development
 
@@ -177,5 +169,6 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 python3 -m unittest        # tests, standard library only
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
-python3 assets/agents/tools/preview.py --check
+python3 assets/agents/tools/preview.py --check      # needs the Pi's console fonts, see --fonts
+python3 assets/agents/tools/preview.py --gif scene.gif   # the scene over a scripted day (needs Pillow)
 ```

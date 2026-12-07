@@ -1,0 +1,351 @@
+import json
+import pathlib
+import tempfile
+import unittest
+
+import agents_scene as sc
+import dashboard as d
+from test_dashboard import psf2
+
+SHIPPED = pathlib.Path(__file__).resolve().with_name("assets") / "agents"
+NAMES = ["Atlas", "Daedalus", "Iris", "Argus", "Talos", "Ariadne", "Janus"]
+
+
+def fonts():
+    """8x16 and 6x12 fonts whose '?' (every glyph) is a solid block."""
+    return tuple(d.Font(psf2([[(1 << w) - 1] * h], w, h, {0: "?"})) for w, h in ((8, 16), (6, 12)))
+
+
+def pbm(w, rows):
+    stride = (w + 7) // 8
+    return b"P4\n%d %d\n" % (w, len(rows)) + b"".join((r << (stride * 8 - w)).to_bytes(stride, "big") for r in rows)
+
+
+def write_art(root, **manifest):
+    """A small complete art set: plates that differ per mood on line 0, 3-frame halo and keys strips."""
+    m = {
+        "version": 4,
+        "colors": {"paper": [0, 0, 0], "ink": [255, 255, 255]},
+        "plates": {k: f"plate_{k}.pbm" for k in sc.MOODS},
+        "layers": {
+            "halo": {"file": "halo.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 3},
+            "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
+        },
+        "agents": NAMES,
+    }
+    m.update(manifest)
+    (root / "manifest.json").write_text(json.dumps(m))
+    for k, mood in enumerate(sc.MOODS):
+        (root / f"plate_{mood}.pbm").write_bytes(pbm(sc.W, [1 << k] + [0] * (sc.H - 1)))
+    (root / "halo.pbm").write_bytes(pbm(16, [0xFFFF] * 24))
+    (root / "keys.pbm").write_bytes(pbm(16, [0x0F0F] * 12))
+    return root
+
+
+class Screen:
+    def __init__(self):
+        self.buf, self.flushed = bytearray(sc.W * sc.H * 2), []
+
+    def flush(self, y0, y1):
+        self.flushed.append((y0, y1))
+
+
+def feed(**status):
+    return tuple((n, status.get(n, "idle"), "X-1" if status.get(n) == "working" else "", "") for n in NAMES)
+
+
+class SpriteTest(unittest.TestCase):
+    def test_art_has_ink_paper_and_transparent_pixels(self):
+        s = sc.art("#. ", " #")
+        self.assertEqual((s.w, s.h, s.bits, s.mask), (3, 2, [0b100, 0b010], [0b110, 0b010]))
+
+    def test_big_doubles_every_pixel(self):
+        s = sc.big(sc.art("#.", ".#"))
+        self.assertEqual((s.w, s.bits), (4, [0b1100, 0b1100, 0b0011, 0b0011]))
+        self.assertEqual(s.mask, [0b1111] * 4)
+
+    def test_ellipse_is_symmetric_and_fills_its_middle(self):
+        rows = sc.ellipse(9, 7)
+        self.assertEqual(rows, rows[::-1])
+        self.assertEqual(rows[3], 0b111111111)
+
+    def test_closed_eye_is_a_line_at_the_bottom(self):
+        s = sc._eye(13, 32, 1.0, False)
+        self.assertEqual(s.bits[:-2], [0] * 30)
+        self.assertEqual(s.bits[-2:], [(1 << 13) - 1] * 2)
+
+
+class CanvasTest(unittest.TestCase):
+    def setUp(self):
+        self.c = sc.Canvas([0] * sc.H)
+        self.c.compose()
+
+    def test_only_changed_lines_are_reported(self):
+        self.c.put("a", sc.art("##", "##"), 0, 10)
+        self.assertEqual(self.c.compose(), [10, 11])
+        self.c.put("a", sc.art("##", "##"), 0, 10)  # the same again
+        self.assertEqual(self.c.compose(), [])
+        self.c.drop("a")
+        self.assertEqual(self.c.compose(), [10, 11])
+        self.assertEqual(self.c.lines[10], 0)
+
+    def test_higher_layers_cover_lower_ones_and_transparent_pixels_show_through(self):
+        self.c.put("low", sc.art("###"), 0, 0, z=1)
+        self.c.put("high", sc.art(". #"), 0, 0, z=2)
+        self.c.compose()
+        self.assertEqual(self.c.lines[0] >> (sc.W - 3), 0b011)
+
+    def test_sprites_are_clipped_at_the_edges(self):
+        self.c.put("l", sc.art("###"), -2, 0)
+        self.c.put("r", sc.art("###"), sc.W - 1, 1)
+        self.c.put("b", sc.art("#", "#"), 0, sc.H - 1)
+        self.c.compose()
+        self.assertEqual(self.c.lines[0], 1 << (sc.W - 1))
+        self.assertEqual(self.c.lines[1], 1)
+        self.assertEqual(len(self.c.lines), sc.H)
+
+
+class SceneArtTest(unittest.TestCase):
+    def test_shipped_art_loads(self):
+        art = sc.SceneArt(str(SHIPPED), *fonts())
+        self.assertEqual(art.agents, NAMES)
+        self.assertTrue(all(len(p) == sc.H for p in art.plates.values()))
+        self.assertEqual([len(art.frames[k][2]) for k in ("halo", "keys")], [12, 12])
+
+    def test_bad_art_is_rejected(self):
+        cases = {
+            "old version": {"version": 3},
+            "frames larger than the strip": {
+                "layers": {
+                    "halo": {"file": "halo.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 4},
+                    "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
+                }
+            },
+            "frames off the screen": {
+                "layers": {
+                    "halo": {"file": "halo.pbm", "x": 470, "y": 23, "w": 16, "h": 8, "frames": 3},
+                    "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
+                }
+            },
+        }
+        for why, change in cases.items():
+            with self.subTest(why), tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                sc.SceneArt(str(write_art(pathlib.Path(tmp), **change)), *fonts())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_art(pathlib.Path(tmp))
+            (root / "plate_idle.pbm").write_bytes(pbm(sc.W, [0] * 10))
+            with self.assertRaises(ValueError):
+                sc.SceneArt(str(root), *fonts())
+
+
+class SceneTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.art = sc.SceneArt(str(write_art(pathlib.Path(self.tmp.name))), *fonts())
+        self.screen = Screen()
+        self.scene = sc.Scene(self.screen, self.art, seed=7)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_to(self, agents, until, t=0.0):
+        """Draws at every wake up to `until`; returns the acts seen and the last time."""
+        acts = set()
+        while t < until:
+            self.scene.draw(agents, t)
+            acts.add(self.scene.act)
+            t = max(self.scene.wake or until, t + 0.001)
+        return acts, t
+
+    def test_first_draw_paints_the_whole_screen_with_the_mood_plate(self):
+        self.assertEqual(self.scene.draw(feed(), 0), [(0, sc.H)])
+        self.assertEqual(self.scene.mood, "idle")
+        self.assertEqual(self.scene.canvas.plate, self.art.plates["idle"])
+
+    def test_mood_is_working_then_blocked_then_idle(self):
+        cases = [
+            (feed(Iris="working", Argus="error"), "working"),
+            (feed(Argus="error"), "blocked"),
+            (feed() + (("Apollo", "working", "", ""),), "working"),  # an agent without a nameplate still counts
+            ((), "blocked"),  # no data yet
+        ]
+        for agents, mood in cases:
+            with self.subTest(agents):
+                scene = sc.Scene(Screen(), self.art, seed=1)
+                scene.draw(agents, 0)
+                self.assertEqual(scene.mood, mood)
+
+    def test_nothing_repaints_until_the_wake_time(self):
+        self.scene.draw(feed(), 0)
+        wake = self.scene.wake
+        self.assertGreater(wake, 0)
+        self.assertEqual(self.scene.draw(feed(), wake - 0.06), [])
+
+    def test_reset_repaints_everything(self):
+        self.scene.draw(feed(), 0)
+        self.scene.reset()
+        self.assertEqual(self.scene.draw(feed(), 0), [(0, sc.H)])
+
+    def test_partial_repaints_keep_the_screen_equal_to_the_scene(self):
+        art = sc.SceneArt(str(SHIPPED), *fonts())
+        screen = Screen()
+        scene, t = sc.Scene(screen, art, seed=2), 0.0
+        while t < 60:
+            scene.draw(feed(Iris="working") if t < 30 else feed(Argus="error"), t)
+            t = scene.wake
+        full = b"".join(b"".join(map(scene.lut.__getitem__, v.to_bytes(sc.W // 8, "big"))) for v in scene.canvas.lines)
+        self.assertEqual(bytes(screen.buf), full)
+
+    def test_same_seed_and_feed_give_the_same_frames(self):
+        def film(seed):
+            scene, out, t = sc.Scene(Screen(), self.art, seed=seed), [], 0.0
+            for k in range(300):
+                t = k / 10
+                scene.draw(feed(Iris="working") if t > 5 else feed(), t)
+                out.append(hash(tuple(scene.canvas.lines)))
+            return out
+
+        self.assertEqual(film(3), film(3))
+        self.assertNotEqual(film(3), film(4))
+
+    def test_an_agent_starting_wakes_the_pet_and_lights_its_plate(self):
+        self.run_to(feed(), 10)
+        self.scene.draw(feed(Iris="working"), 10)
+        self.assertEqual(self.scene.events[:1], [("started", "Iris")])  # the wake reaction is already playing
+        self.assertEqual(self.scene.act, "react_wake")
+        acts, _ = self.run_to(feed(Iris="working"), 20, 10.01)
+        self.assertIn("react_started", acts)
+        self.assertEqual(self.scene.mood, "working")
+        self.assertEqual(self.scene.canvas.layers["np:Iris"][3], self.scene.np_cache["Iris", "lit"])
+
+    def test_finishing_blocking_and_unblocking_get_their_reactions(self):
+        self.run_to(feed(Iris="working", Atlas="working"), 20)
+        steps = [
+            (feed(Iris="working", Atlas="error"), "react_blocked"),
+            (feed(Iris="working", Atlas="idle"), "react_unblocked"),
+            (feed(Atlas="idle"), "react_finished"),
+        ]
+        t, seen = 20.0, set()
+        for agents, reaction in steps:
+            acts, t = self.run_to(agents, t + 15, t)
+            self.assertIn(reaction, acts)
+            seen |= acts
+        self.assertIn("react_sleep", seen)  # nobody works any more
+        self.assertEqual(self.scene.mood, "idle")
+
+    def test_a_burst_plays_a_few_reactions_not_one_per_agent(self):
+        self.run_to(feed(), 5)
+        self.scene.draw(feed(**dict.fromkeys(NAMES, "working")), 5)
+        self.assertEqual(len(self.scene.events), 3)  # wake is playing; 3 of the 7 starts follow
+
+    def test_losing_and_regaining_the_feed_is_one_reaction_each(self):
+        self.run_to(feed(Iris="working"), 10)
+        stale = tuple((n, "unknown", "", "no update from Multica") for n in NAMES)
+        self.scene.draw(stale, 10)
+        self.assertEqual(self.scene.act, "react_offline")
+        self.assertEqual(self.scene.events, [])
+        _, t = self.run_to(stale, 25, 10.01)
+        self.scene.draw(feed(Iris="working"), t)
+        self.assertEqual(self.scene.act, "react_online")
+
+    def test_a_stale_feed_that_keeps_changing_is_still_one_reaction(self):
+        self.run_to(feed(Iris="working"), 10)
+        self.scene.draw(tuple((n, "unknown", "", "no update") for n in NAMES), 10)
+        self.scene.draw(tuple((n, "unknown", "", "still no update") for n in NAMES), 10.5)
+        self.assertEqual(self.scene.events, [])
+
+    def test_quick_changes_wake_the_pet_once(self):
+        self.run_to(feed(), 10)
+        self.scene.draw(feed(Iris="working"), 10)
+        self.scene.draw(feed(Iris="working", Talos="working"), 10.1)
+        kinds = [k for k, _ in self.scene.events]
+        self.assertNotIn("wake", kinds)  # already playing
+        self.assertEqual(kinds, ["started", "started"])
+
+    def test_work_starting_before_a_queued_sleep_still_wakes_the_pet(self):
+        _, t = self.run_to(feed(Iris="working"), 20)
+        self.scene.draw(feed(), t)  # Iris finishes: "finished" plays, "sleep" waits behind it
+        self.scene.draw(feed(Talos="working"), t + 0.2)
+        self.assertEqual([k for k, _ in self.scene.events], ["sleep", "wake", "started"])
+        self.run_to(feed(Talos="working"), t + 20, t + 0.3)
+        self.assertEqual(self.scene.mood, "working")
+
+    def test_every_act_and_reaction_plays_to_the_end(self):
+        self.scene.draw(feed(Iris="working"), 0)
+        for name in sc.ANIMATIONS:
+            with self.subTest(name):
+                args = ["working" if name == "react_online" else "Iris"] if name.startswith("react_") else []
+                gen = getattr(self.scene, name)(*args)
+                for _ in range(500):
+                    try:
+                        self.assertGreater(next(gen), 0)
+                    except StopIteration:
+                        break
+                    self.scene.canvas.compose()
+                else:
+                    self.fail("did not finish")
+
+    def test_more_than_fifty_animations(self):
+        self.assertGreater(len(sc.ANIMATIONS), 50)
+        self.assertEqual(len(set(sc.ANIMATIONS)), len(sc.ANIMATIONS))
+
+    def test_redraws_stay_within_the_budget(self):
+        """Ten minutes with the shipped art: draws at most every TICK_MS, and on average well under the panel's
+        limit of about 1800 lines a second (10 x 185, measured on the B+)."""
+        art = sc.SceneArt(str(SHIPPED), *fonts())
+        for agents in (feed(Iris="working", Talos="working"), feed(Argus="error"), feed()):
+            with self.subTest(agents[2][1]):
+                screen = Screen()
+                scene, t, draws, last = sc.Scene(screen, art, seed=5), 0.0, 0, -1.0
+                while t < 600:
+                    scene.draw(agents, t)
+                    self.assertGreaterEqual(round(t - last, 3), sc.TICK_MS / 1000)
+                    last, draws = t, draws + 1
+                    t = scene.wake
+                lines = sum(b - a for a, b in screen.flushed[1:])
+                self.assertLess(lines / 600, 1200)
+                self.assertLess(draws / 600, 12)
+
+
+class AgentsPageTest(unittest.TestCase):
+    """The scene as a page of the dashboard."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        small, tiny = fonts()
+        self.screen = d.Screen(sc.W, sc.H, bytearray(sc.W * sc.H * 2))
+        art = sc.SceneArt(str(write_art(pathlib.Path(self.tmp.name))), small, tiny)
+        self.dash = d.Dashboard(self.screen, small, sc.Scene(self.screen, art, seed=1))
+        pages = d.normalise(
+            {"pages": [{"title": "Lab", "items": [{"name": "nas"}]}, {"title": "Agents", "agents": []}]}
+        )
+        self.dash.set_data([pages[0], ("Agents", (), feed(Iris="working"))], 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_agents_page_draws_the_scene_fullscreen_and_animates(self):
+        self.dash.draw(0)
+        self.dash.swipe((400, 100), (100, 100))
+        self.assertEqual(self.dash.draw(0), [(0, sc.H)])
+        self.assertIsNotNone(self.dash.next_frame())
+
+    def test_back_to_rows_repaints_rows_and_stops_animating(self):
+        self.dash.swipe((400, 100), (100, 100))
+        self.dash.draw(0)
+        self.dash.swipe((400, 100), (100, 100))
+        self.assertEqual(len(self.dash.draw(1)), d.ROWS)
+        self.assertIsNone(self.dash.next_frame())
+        self.dash.swipe((400, 100), (100, 100))
+        self.assertIn((0, sc.H), self.dash.draw(2))  # the scene repaints in full
+
+    def test_without_art_agents_show_as_rows(self):
+        dash = d.Dashboard(self.screen, fonts()[0])
+        pages = d.normalise({"pages": [{"title": "Agents", "agents": [{"name": "Hermes", "status": "working"}]}]})
+        dash.set_data(pages, 0)
+        self.assertEqual(dash.row(0), ("Hermes", "working", "busy", None))
+        self.assertIsNone(dash.next_frame())
+
+
+if __name__ == "__main__":
+    unittest.main()
