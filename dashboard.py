@@ -515,8 +515,9 @@ class Panel:
                 start += length
             out.append((("spot", i), frames, start))
         feed = {a[0].lower(): a for a in agents}
+        missing = ("", "idle" if feed else "unknown", "", "")  # an empty feed means no data yet, not all idle
         for slot in art.slots:
-            _, status, issue, title = feed.get(slot.name, ("", "idle", "", ""))
+            _, status, issue, title = feed.get(slot.name, missing)
             state = SCENE_STATE.get(status, "blocked")
             names, length = slot.states[state]
             names = names if length else names[:1]

@@ -463,9 +463,14 @@ class PanelTest(unittest.TestCase):
 
     def test_cleared_task_restores_background(self):
         self.panel.draw(self.WORKING, 0)
-        self.panel.draw((), 1)  # agent no longer in the feed: idle, no task
+        self.panel.draw((("Zeus", "working", "X-9", "elsewhere"),), 1)  # agent no longer in the feed: idle, no task
         self.assertEqual([self.cell(c, 2) for c in range(12)], self.art.background[2][:12])
         self.assertEqual(self.cell(0, 0)[0], "o")
+
+    def test_empty_feed_draws_every_agent_as_unknown(self):
+        self.panel.draw((), 0)  # no data yet: must not look like everyone idle
+        self.assertEqual(self.cell(0, 0)[0], "x")
+        self.assertEqual(self.cell(2, 0)[0], "!")
 
     def test_wake_is_the_next_change_rounded_up_to_the_tick(self):
         idle = (("Hermes", "idle", "", ""),)

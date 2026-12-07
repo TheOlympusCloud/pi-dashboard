@@ -18,10 +18,10 @@ Text uses Terminus Bold from `/usr/share/consolefonts`: `FullGreek-TerminusBold1
 
 A page with `agents` (see the contract) is drawn as the scene in `assets/agents`: one character per agent in a temple, with idle, working and blocked frames, a state marker, and the issue the agent is working on. The format is in `assets/agents/README.md`.
 
-- **Only changed cells are redrawn.** The scene is a 60x15 grid of 8x16 cells. Each element (a character, a marker, a task line, an ambient star or flame) has a timeline of frames. A redraw handles only the elements whose frame is due, and repaints only the cells that differ from the screen.
+- **Only rows with changed cells are redrawn.** The scene is a 60x15 grid of 8x16 cells. Each element (a character, a marker, a task line, an ambient star or flame) has a timeline of frames. A redraw handles only the elements whose frame is due, finds the cells that differ from the screen, and repaints each touched row from its first to its last changed cell. Cells in between are repainted too, because on the B+ one span per row costs less than a call per run of cells.
 - **Frame budget:** at most 2 redraws a second (`TICK_MS = 500`). Changes due in the same tick share one flush, and between changes the process sleeps until the next one is due. All frame times in the art are whole seconds, so the scene wakes the process at most once a second while every agent is idle. Nothing animates while another page is shown.
 - **Long task titles** are shown in pages that fit the line, 4 s each, and the issue id stays on every page. A marquee would repaint the whole line on every step.
-- **States:** `working` draws the working loop, `idle` the idle frame, and any other status (for example `offline` or `error`) the blocked frame with the task in red. An agent in the art but missing from the feed shows as idle. Agents without a character in the art are not drawn.
+- **States:** `working` draws the working loop, `idle` the idle frame, and any other status (for example `offline`, `error` or the aggregator's `unknown`) the blocked frame with the task in red. An agent in the art but missing from the feed shows as idle. An empty feed means there is no data yet, so every agent shows as blocked. Agents without a character in the art are not drawn.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and the status bar turns red (`offline 3m`). Taps keep working.
@@ -82,7 +82,7 @@ To re-calibrate, tap the four corners of the screen and read the `raw=` values f
 
 `aggregator.py` runs on a lab server. It uses only the Python standard library (3.11 or newer) and the `multica` CLI. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source yet (Lab, Printer) come from `mock/dashboard.json`.
 
-From Multica it serves each agent's name and status and, for a working agent, the identifier and title of the issue it is running. Nothing else: the aggregator builds those four fields itself, so instructions, MCP config, comments and every other field stay on the server. So does the token. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. If a poll fails, it keeps serving the last good data and logs the error once.
+From Multica it serves each agent's name and status and, for a working agent, the identifier and title of the issue it is running. Nothing else: the aggregator builds those four fields itself, so instructions, MCP config, comments and every other field stay on the server. So does the token. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
 Install it as the user that will run it, without root:
 

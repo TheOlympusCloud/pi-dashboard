@@ -87,16 +87,32 @@ class DocumentTest(unittest.TestCase):
     def test_appends_when_there_is_no_static_agents_page(self):
         self.assertEqual(a.document([], self.AGENTS), {"pages": [self.AGENTS]})
 
-    def test_refresh_keeps_the_last_document_when_multica_fails(self):
-        feed = {"body": b"old"}
+    @staticmethod
+    def broken(*args):
+        raise OSError("no route")
 
-        def broken(*args):
-            raise OSError("no route")
+    def served(self, feed):
+        return json.loads(feed["body"])["pages"][0]["agents"]
 
-        self.assertIsInstance(a.refresh(feed, [], broken), OSError)
-        self.assertEqual(feed["body"], b"old")
+    def test_failed_polls_keep_the_last_agents_then_serve_them_as_unknown(self):
+        feed = {}
         self.assertIsNone(a.refresh(feed, [], FakeMultica()))
-        self.assertEqual(json.loads(feed["body"])["pages"][0]["agents"][1], {"name": "Atlas", "status": "idle"})
+        live = self.served(feed)
+        for _ in range(a.STALE_POLLS - 1):
+            self.assertIsInstance(a.refresh(feed, [], self.broken), OSError)
+            self.assertEqual(self.served(feed), live)
+        a.refresh(feed, [], self.broken)
+        unknown = {"status": "unknown", "title": "no update from Multica"}
+        self.assertEqual(self.served(feed), [{"name": n, **unknown} for n in ("Daedalus", "Atlas", "Talos")])
+        a.refresh(feed, [], FakeMultica())
+        self.assertEqual(self.served(feed), live)
+
+    def test_no_agents_before_the_first_good_poll(self):
+        feed = {}
+        a.refresh(feed, [{"title": "Lab", "items": []}], self.broken)
+        self.assertEqual(
+            json.loads(feed["body"])["pages"], [{"title": "Lab", "items": []}, self.AGENTS | {"agents": []}]
+        )
 
 
 class CliTest(unittest.TestCase):

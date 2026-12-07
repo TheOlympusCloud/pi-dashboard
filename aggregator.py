@@ -18,6 +18,7 @@ import threading
 import time
 
 MAX_TITLE = 200
+STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
 
 
 def multica(cmd, *args):
@@ -49,13 +50,26 @@ def document(static, agents):
     return {"pages": pages if agents in pages else [*pages, agents]}
 
 
+def stale(page):
+    """The page with every agent's status unknown and no issue, which the Pi draws as blocked."""
+    agents = [{"name": a["name"], "status": "unknown", "title": "no update from Multica"} for a in page["agents"]]
+    return {"title": page["title"], "agents": agents}
+
+
 def refresh(feed, static, run):
-    """One poll: replaces feed["body"], or keeps the last one and returns the error."""
+    """One poll: rebuilds feed["body"] and returns the error, if any.
+
+    A brief outage keeps the last good agents; from the STALE_POLLS-th failed poll in a row they are served as
+    unknown, so old work never looks live. Before the first good poll there are no agents, which the Pi draws as
+    every agent unknown.
+    """
     try:
-        feed["body"] = json.dumps(document(static, agents_page(run)), ensure_ascii=False).encode()
-    except Exception as e:  # noqa: BLE001 - a failed poll keeps serving the last good document
-        return e
-    return None
+        feed["agents"], feed["failures"], error = agents_page(run), 0, None
+    except Exception as e:  # noqa: BLE001 - any failure only means the data is getting old
+        feed["failures"], error = feed.get("failures", 0) + 1, e
+    page = feed.get("agents", {"title": "Agents", "agents": []})
+    feed["body"] = json.dumps(document(static, stale(page) if feed["failures"] >= STALE_POLLS else page)).encode()
+    return error
 
 
 def make_server(host, port, feed):
