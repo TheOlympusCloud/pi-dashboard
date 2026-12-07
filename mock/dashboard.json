@@ -12,11 +12,14 @@
     },
     {
       "title": "Agents",
-      "items": [
-        {"name": "builder", "value": "working", "state": "busy"},
-        {"name": "reviewer", "value": "working", "state": "busy"},
-        {"name": "planner", "value": "idle", "state": "ok"},
-        {"name": "designer", "value": "offline", "state": "off"}
+      "agents": [
+        {"name": "Atlas", "status": "working", "issue": "OLYMPUS-436", "title": "Pi Dashboard: native, optimised dashboard for the Pi B+ PiTFT 3.5\" + lab-server aggregator"},
+        {"name": "Daedalus", "status": "working", "issue": "OLYMPUS-440", "title": "Pi Dashboard: Agents panel (Multica feed in aggregator + ASCII animation layer on the Pi)"},
+        {"name": "Iris", "status": "working", "issue": "OLYMPUS-439", "title": "ASCII art for the Agents panel"},
+        {"name": "Argus", "status": "working", "issue": "OLYMPUS-438", "title": "Review: Pi Dashboard native PiTFT client"},
+        {"name": "Talos", "status": "idle"},
+        {"name": "Ariadne", "status": "error"},
+        {"name": "Janus", "status": "idle"}
       ]
     },
     {

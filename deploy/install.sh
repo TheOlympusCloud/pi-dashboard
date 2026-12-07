@@ -4,7 +4,8 @@
 set -eu
 host=${1:?usage: deploy/install.sh user@host}
 cd "$(dirname "$0")/.."
-tar -cf - dashboard.py mock deploy/pi-dashboard.service deploy/dashboard.env | ssh "$host" '
+tar -cf - dashboard.py mock assets/agents/manifest.json assets/agents/background.txt assets/agents/sprites \
+  deploy/pi-dashboard.service deploy/dashboard.env | ssh "$host" '
   set -eu
   mkdir -p ~/pi-dashboard ~/.config/systemd/user
   tar -C ~/pi-dashboard -xf -
