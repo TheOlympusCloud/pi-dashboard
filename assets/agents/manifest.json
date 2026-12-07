@@ -1,0 +1,446 @@
+{
+  "version": 1,
+  "cell": {
+    "w": 8,
+    "h": 16,
+    "font": "Uni2-TerminusBold16"
+  },
+  "grid": {
+    "cols": 60,
+    "rows": 15,
+    "origin_px": [
+      0,
+      24
+    ]
+  },
+  "palette": {
+    "k": [
+      12,
+      12,
+      14
+    ],
+    "w": [
+      235,
+      235,
+      235
+    ],
+    "g": [
+      130,
+      130,
+      136
+    ],
+    "d": [
+      70,
+      72,
+      80
+    ],
+    "s": [
+      200,
+      196,
+      180
+    ],
+    "S": [
+      120,
+      116,
+      104
+    ],
+    "y": [
+      255,
+      200,
+      60
+    ],
+    "a": [
+      255,
+      140,
+      0
+    ],
+    "r": [
+      244,
+      67,
+      54
+    ],
+    "n": [
+      76,
+      175,
+      80
+    ],
+    "b": [
+      66,
+      150,
+      243
+    ],
+    "c": [
+      80,
+      200,
+      220
+    ],
+    "v": [
+      170,
+      110,
+      240
+    ],
+    "p": [
+      240,
+      120,
+      160
+    ],
+    "z": [
+      205,
+      127,
+      50
+    ]
+  },
+  "default_fg": "g",
+  "default_bg": "k",
+  "background": {
+    "file": "background.txt",
+    "layers": [
+      "glyph",
+      "fg",
+      "bg"
+    ]
+  },
+  "sprite": {
+    "w": 7,
+    "h": 5,
+    "layers": [
+      "glyph",
+      "fg"
+    ],
+    "transparent": " "
+  },
+  "frame_ms": {
+    "idle": 0,
+    "working": 800,
+    "blocked": 0
+  },
+  "markers": {
+    "idle": {
+      "glyph": "·",
+      "fg": "d"
+    },
+    "working": {
+      "glyph": ">",
+      "fg": "n"
+    },
+    "blocked": {
+      "glyph": "!",
+      "fg": "r"
+    }
+  },
+  "agents": [
+    {
+      "name": "Atlas",
+      "file": "sprites/atlas.txt",
+      "color": "y",
+      "slot": {
+        "col": 2,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 8
+      },
+      "task": {
+        "col": 10,
+        "row": 8,
+        "width": 50
+      }
+    },
+    {
+      "name": "Daedalus",
+      "file": "sprites/daedalus.txt",
+      "color": "a",
+      "slot": {
+        "col": 10,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 9
+      },
+      "task": {
+        "col": 10,
+        "row": 9,
+        "width": 50
+      }
+    },
+    {
+      "name": "Iris",
+      "file": "sprites/iris.txt",
+      "color": "v",
+      "slot": {
+        "col": 18,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 10
+      },
+      "task": {
+        "col": 10,
+        "row": 10,
+        "width": 50
+      }
+    },
+    {
+      "name": "Argus",
+      "file": "sprites/argus.txt",
+      "color": "n",
+      "slot": {
+        "col": 26,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 11
+      },
+      "task": {
+        "col": 10,
+        "row": 11,
+        "width": 50
+      }
+    },
+    {
+      "name": "Talos",
+      "file": "sprites/talos.txt",
+      "color": "z",
+      "slot": {
+        "col": 34,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 12
+      },
+      "task": {
+        "col": 10,
+        "row": 12,
+        "width": 50
+      }
+    },
+    {
+      "name": "Ariadne",
+      "file": "sprites/ariadne.txt",
+      "color": "p",
+      "slot": {
+        "col": 42,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2",
+          "work3"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 13
+      },
+      "task": {
+        "col": 10,
+        "row": 13,
+        "width": 50
+      }
+    },
+    {
+      "name": "Janus",
+      "file": "sprites/janus.txt",
+      "color": "b",
+      "slot": {
+        "col": 50,
+        "row": 2
+      },
+      "states": {
+        "idle": [
+          "idle"
+        ],
+        "working": [
+          "work1",
+          "work2"
+        ],
+        "blocked": [
+          "blocked"
+        ]
+      },
+      "marker": {
+        "col": 0,
+        "row": 14
+      },
+      "task": {
+        "col": 10,
+        "row": 14,
+        "width": 50
+      }
+    }
+  ],
+  "ambient": [
+    {
+      "name": "star8",
+      "col": 8,
+      "row": 0,
+      "frames": [
+        {
+          "glyph": "·",
+          "fg": "g",
+          "ms": 7000
+        },
+        {
+          "glyph": "*",
+          "fg": "w",
+          "ms": 400
+        }
+      ]
+    },
+    {
+      "name": "star20",
+      "col": 20,
+      "row": 0,
+      "frames": [
+        {
+          "glyph": "·",
+          "fg": "w",
+          "ms": 11000
+        },
+        {
+          "glyph": "*",
+          "fg": "w",
+          "ms": 400
+        }
+      ]
+    },
+    {
+      "name": "star31",
+      "col": 31,
+      "row": 0,
+      "frames": [
+        {
+          "glyph": "·",
+          "fg": "g",
+          "ms": 5000
+        },
+        {
+          "glyph": "*",
+          "fg": "w",
+          "ms": 400
+        }
+      ]
+    },
+    {
+      "name": "star45",
+      "col": 45,
+      "row": 0,
+      "frames": [
+        {
+          "glyph": "·",
+          "fg": "w",
+          "ms": 13000
+        },
+        {
+          "glyph": "*",
+          "fg": "w",
+          "ms": 400
+        }
+      ]
+    },
+    {
+      "name": "brazier",
+      "col": 59,
+      "row": 5,
+      "frames": [
+        {
+          "glyph": "^",
+          "fg": "a",
+          "ms": 600
+        },
+        {
+          "glyph": "'",
+          "fg": "y",
+          "ms": 400
+        },
+        {
+          "glyph": "\"",
+          "fg": "a",
+          "ms": 500
+        },
+        {
+          "glyph": "^",
+          "fg": "r",
+          "ms": 700
+        }
+      ]
+    }
+  ]
+}

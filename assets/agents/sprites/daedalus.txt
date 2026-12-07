@@ -1,0 +1,56 @@
+# Daedalus: the craftsman at his anvil. Working: hammer up, strike, sparks.
+@idle
+
+  o
+ /█\_■
+  █ ▄▄▄
+ / \▐█▌
+.......
+.......
+....Sw.
+....ggg
+....ggg
+@work1
+    ■
+  o /
+ /█/
+  █ ▄▄▄
+ / \▐█▌
+....w..
+....S..
+.......
+....ggg
+....ggg
+@work2
+
+  o
+ /█\_■*
+  █ ▄▄▄
+ / \▐█▌
+.......
+.......
+....Swy
+....ggg
+....ggg
+@work3
+
+  o   '
+ /█\_■
+  █ ▄▄▄
+ / \▐█▌
+.......
+......y
+....Sw.
+....ggg
+....ggg
+@blocked
+  !
+  o
+ /█\
+  █ ▄▄▄
+ / \▐█▌
+..r....
+.......
+.......
+....ddd
+....ddd

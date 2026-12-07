@@ -1,0 +1,45 @@
+# Janus: two faces in his doorway. Working: messages leave by both sides in turn.
+@idle
+ ┌───┐
+ │<o>│
+ │/█\│
+ │/ \│
+ ┴   ┴
+ sssss
+ sw.ws
+ s...s
+ s...s
+ s   s
+@work1
+ ┌───┐
+ │<o>│
+«│/█\│
+ │/ \│
+ ┴   ┴
+ sssss
+ sw.ws
+cs...s
+ s...s
+ s   s
+@work2
+ ┌───┐
+ │<o>│
+ │/█\│»
+ │/ \│
+ ┴   ┴
+ sssss
+ sw.ws
+ s...sc
+ s...s
+ s   s
+@blocked
+ ┌───┐
+ │<x>│
+═╪═══╪═
+ │/ \│
+ ┴ ! ┴
+ sssss
+ sw.ws
+rrrrrrr
+ s...s
+ s r s

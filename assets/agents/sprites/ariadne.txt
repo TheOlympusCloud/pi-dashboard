@@ -1,0 +1,56 @@
+# Ariadne: thread in hand at the mouth of the labyrinth. Working: the ball of thread unwinds.
+@idle
+    ╔═╗
+  o ╚╗║
+ /█\
+ ▐█▌
+ / \@
+....sss
+....sss
+.......
+.......
+....r..
+@work1
+    ╔═╗
+  o ╚╗║
+ /█\_
+ ▐█▌
+ / \@
+....sss
+....sss
+....r..
+.......
+....r..
+@work2
+    ╔═╗
+  o ╚╗║
+ /█\_
+ ▐█▌
+ / \~@
+....sss
+....sss
+....r..
+.......
+....rr.
+@work3
+    ╔═╗
+  o ╚╗║
+ /█\_
+ ▐█▌
+ / \~~@
+....sss
+....sss
+....r..
+.......
+....rrr
+@blocked
+    ╔═╗
+  x ╚╗║
+ /█\  !
+ ▐█▌~
+ /~\@~
+....ddd
+....ddd
+......r
+....r..
+..r.rr.
