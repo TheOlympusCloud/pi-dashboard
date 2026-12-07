@@ -270,6 +270,44 @@ class SceneTest(unittest.TestCase):
         self.run_to(feed(Talos="working"), t + 20, t + 0.3)
         self.assertEqual(self.scene.mood, "working")
 
+    def test_an_interrupted_act_leaves_nothing_behind(self):
+        """Every act, cut off at several of its steps by a reaction, leaves no drawing or state of its own."""
+        moods = {name: mood for mood, acts in sc.ACTS.items() for _, name in acts}
+        changes = {
+            "working": [(feed(Iris="working"), feed(Iris="working", Talos="working")), (feed(Iris="working"), feed())],
+            "blocked": [(feed(Argus="error"), feed(Argus="error", Iris="working")), (feed(Argus="error"), feed())],
+            "idle": [(feed(), feed(Iris="working")), (feed(), feed(Argus="error"))],
+        }
+        for name, mood in sorted(moods.items()):
+            for before, after in changes[mood]:
+                steps = sum(1 for _ in getattr(sc.Scene(Screen(), self.art, seed=1), name)()) if mood else 0
+                for cut in sorted({0, 1, 2, steps // 2, max(steps - 1, 0)}):
+                    with self.subTest(act=name, cut=cut, after=after[2][1]):
+                        scene = sc.Scene(Screen(), self.art, seed=1)
+                        scene.draw(before, 0)
+                        scene.slots.pop("director")  # the act below stands in for the director
+                        act = getattr(scene, name)()
+                        for _ in range(cut):
+                            next(act, None)
+                        scene.canvas.compose()
+                        t = 1.0
+                        scene.draw(after, t)
+                        while scene.reacting and t < 60:
+                            t = scene.wake
+                            scene.draw(after, t)
+                        left = {"icon", "keys", "snot", "fly"} | ({"led"} if scene.mood != "idle" else set())
+                        self.assertEqual(left & set(scene.canvas.layers), set())
+                        self.assertIsNone(scene.eye["art"])
+                        self.assertLessEqual(scene.spins, 2)
+
+    def test_the_reaction_queue_stays_short(self):
+        self.run_to(feed(), 5)
+        t = 5.0
+        for k in range(12):  # an agent changes every half second
+            self.scene.draw(feed(**{NAMES[k % 7]: "working" if k % 2 else "error"}), t)
+            t += 0.5
+        self.assertLessEqual(len(self.scene.events), 4)
+
     def test_every_act_and_reaction_plays_to_the_end(self):
         self.scene.draw(feed(Iris="working"), 0)
         for name in sc.ANIMATIONS:

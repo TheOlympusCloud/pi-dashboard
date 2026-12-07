@@ -20,6 +20,7 @@ import itertools
 import json
 import random
 import re
+import weakref
 
 W, H = 480, 320
 FULL = (1 << W) - 1
@@ -42,7 +43,7 @@ class Sprite:
     """w x h pixels as rows of w-bit ints, leftmost pixel in the top bit. mask rows say which pixels the sprite
     covers; None means all of them."""
 
-    __slots__ = ("bits", "h", "mask", "w")
+    __slots__ = ("__weakref__", "bits", "h", "mask", "w")
 
     def __init__(self, w, bits, mask=None):
         self.w, self.h, self.bits, self.mask = w, len(bits), bits, mask
@@ -131,7 +132,7 @@ class Canvas:
 
     def __init__(self, plate):
         self.plate, self.lines, self.layers, self.order = plate, list(plate), {}, []
-        self.dirty, self.placed = set(range(H)), {}
+        self.dirty, self.placed = set(range(H)), weakref.WeakKeyDictionary()  # sprite -> {x: rows}
 
     def set_plate(self, plate):
         if plate is not self.plate:
@@ -143,7 +144,8 @@ class Canvas:
         old = self.layers.get(name)
         if old and old[:4] == (z, x, y, sprite):
             return
-        rows = self.placed.get((sprite, x))
+        at = self.placed.setdefault(sprite, {})
+        rows = at.get(x)
         if rows is None:  # the sprite's rows moved to x as screen-wide ints; most sprites come back to the same x
             shift = W - x - sprite.w
 
@@ -152,9 +154,7 @@ class Canvas:
 
             mask = sprite.mask or [(1 << sprite.w) - 1] * sprite.h
             rows = [(place(b), FULL ^ place(m)) for b, m in zip(sprite.bits, mask)]
-            if len(self.placed) > 600:
-                self.placed.clear()
-            self.placed[sprite, x] = rows
+            at[x] = rows
         self._touch(old)
         self.layers[name] = (z, x, y, sprite, rows)
         self._touch(self.layers[name])
@@ -432,7 +432,7 @@ class Scene:
             if mood != goal:
                 kind = {"working": "wake", "idle": "sleep", "blocked": "alarm"}[mood]
                 events = events + [(kind, mood)] if kind == "sleep" else [(kind, mood)] + events
-        self.events += events
+        self.events = (self.events + events)[-4:]  # the latest batch (3 agents and a mood) wins over old news
         if self.events and not self.reacting:
             self.reacting = True
             self.start("director", self.react())
@@ -442,7 +442,7 @@ class Scene:
     def _set_mood(self, mood):
         self.mood = mood
         self.canvas.set_plate(self.art.plates[mood])
-        self.canvas.drop("halo", "keys", "screen", "icon", "cursor")
+        self.canvas.drop("halo", "keys", "screen", "icon", "cursor", "led")
         self.look({"working": "oval", "blocked": "round", "idle": "slit"}[mood], dx=0, dy=0)
 
     def look(self, shape=None, lid=None, dx=None, dy=None, art_=False):
@@ -497,6 +497,13 @@ class Scene:
             mask.append(tail.mask[r] << shift)
         self.canvas.put("bubble", Sprite(w, rows, mask), BUBBLE[0], BUBBLE[1], 8)
         self.start("bubble", self._expire("bubble", ms))
+
+    def _tidy(self):
+        """Clears what an act cut off by a reaction may have left: its icon, lit keys, snore bubble, firefly, the
+        eyes it drew or half-closed, and a spin it started."""
+        self.canvas.drop("icon", "keys", "snot", "fly")
+        self.spin(0)
+        self.look(lid=0.0, art_=None)
 
     def _expire(self, *names_and_ms):
         *names, ms = names_and_ms
@@ -597,7 +604,7 @@ class Scene:
                 self.canvas.drop("steam0", "steam1", "steam2")
             if mood == "idle" and n % 2:
                 self.canvas.put("led", LED_ART[n % 8 < 4], *LED, 2)
-            elif mood == "idle":
+            else:
                 self.canvas.drop("led")
             for name, (state, _, _) in self.status.items():
                 if state == "blocked":
@@ -616,6 +623,7 @@ class Scene:
             yield self.rng.randint(300, 2200)
 
     def react(self):
+        self._tidy()
         while self.events:
             kind, who = self.events.pop(0)
             self.act = f"react_{kind}"
@@ -1226,6 +1234,14 @@ class Scene:
         self.look(art_=None)
 
     def react_wake(self, _):
+        if self.mood == "blocked":  # awake already, with the monitor on: just back to work
+            self._set_mood("working")
+            self.spin(1, 120)
+            self.look(lid=1.0)
+            yield 150
+            self.look("oval", lid=0.0, dx=7, dy=-1)
+            yield 500
+            return
         self._set_mood("working")
         self.look("slit", lid=1.0)
         yield 400
