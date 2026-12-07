@@ -25,7 +25,7 @@ W, H = 480, 320
 ROW_H, ROWS = 32, 10
 MAX_PAGES = 4
 SWIPE_PX = 80  # horizontal travel that turns a press into a page change
-BADGE = (W - 12, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable
+BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
 FB_NAME, TOUCH_NAME = "fb_hx8357d", "stmpe-ts"
 SMALL_FONT, BIG_FONT = (
     f"/usr/share/consolefonts/{n}.psf.gz" for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12")
@@ -218,10 +218,12 @@ class Touch:
         elif etype == EV_KEY and code == BTN_TOUCH:
             samples, self.samples = self.samples, ([] if value else None)
             if not value and samples:
-                # a resistive press is noisy at both ends: drop the first and last sample, take each quarter's median
-                inner = samples[1:-1] if len(samples) > 2 else samples
-                k = max(1, len(inner) // 4)
-                self.raw = _median(inner[:k]), _median(inner[-k:])
+                if len(samples) > 2:  # a resistive press is noisy at both ends: drop them, take each quarter's median
+                    inner = samples[1:-1]
+                    k = max(1, len(inner) // 4)
+                    self.raw = _median(inner[:k]), _median(inner[-k:])
+                else:  # too short to tell a swipe from two glitches: a tap
+                    self.raw = (_median(samples),) * 2
                 return self.map(*self.raw[0]), self.map(*self.raw[1])
         elif etype == EV_SYN and self.samples is not None:
             if code == SYN_DROPPED:
@@ -523,7 +525,7 @@ def main():
         now = time.monotonic()
         if now >= next_poll:
             next_poll = now + poll
-            # shortcut: the fetch blocks taps for up to 2 s while the aggregator is unreachable; thread it if noticeable
+            # shortcut: the fetch blocks swipes for up to 2 s while the aggregator is unreachable; thread it if noticeable
             try:
                 dash.set_data(normalise(json.loads(fetch(url, 2))), now)
                 ok, why = True, "ok"

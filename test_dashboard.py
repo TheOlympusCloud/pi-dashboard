@@ -184,6 +184,11 @@ class TouchTest(unittest.TestCase):
         samples = [(0, 0)] + [(10, 50), (12, 50), (90, 50), (11, 50), (60, 50), (80, 50), (5, 50), (81, 50)] + [(0, 0)]
         self.assertEqual(self.press(touch, samples), [((12, 50), (81, 50))])
 
+    def test_press_of_two_samples_is_a_tap(self):
+        touch = d.Touch((0, 100, 0, 100, 0), 100, 100)
+        ((start, end),) = self.press(touch, [(10, 50), (90, 50)])  # both ends of a short press can be glitches
+        self.assertEqual(start, end)
+
     def test_press_is_clamped_to_screen(self):
         touch = d.Touch((100, 200, 100, 200, 0), 100, 50)
         self.assertEqual(self.press(touch, [(0, 4095)]), [((0, 49), (0, 49))])
@@ -294,6 +299,18 @@ class DashboardTest(unittest.TestCase):
         _, y, _, h = d.BADGE
         self.assertIn((y, y + h), self.dash.draw(1))  # row 0 changed, so the mark is painted again
         self.assertEqual(self.badge_pixel(), d.RED)
+
+    def test_mark_leaves_row_values_alone(self):
+        self.dash.set_data([("Lab", (("nas", "x" * 16, "ok", None),), None)], 0)
+        self.dash.draw(0)
+        before = bytes(self.fb)
+        self.dash.set_error()
+        self.dash.draw(1)
+        changed = {
+            (i // 2 % d.W, i // 2 // d.W) for i in range(0, len(self.fb), 2) if self.fb[i : i + 2] != before[i : i + 2]
+        }
+        value_end = d.W - 10  # _row right-aligns values to here
+        self.assertTrue(changed and all(px >= value_end for px, _ in changed), sorted(changed)[:3])
 
     def test_offline_before_first_fetch_is_marked(self):
         self.dash.set_error()
