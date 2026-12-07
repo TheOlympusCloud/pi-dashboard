@@ -308,6 +308,16 @@ class SceneTest(unittest.TestCase):
             t += 0.5
         self.assertLessEqual(len(self.scene.events), 4)
 
+    def test_a_mood_change_cut_from_the_queue_still_lands(self):
+        _, t = self.run_to(feed(Iris="working"), 10)
+        self.scene.draw(feed(Iris="working", Atlas="error"), t)  # a reaction starts playing
+        blocked = dict.fromkeys(("Atlas", "Argus", "Talos", "Janus"), "error")
+        self.scene.draw(feed(**blocked), t + 0.5)  # queues alarm + 3 more
+        self.scene.draw(feed(**blocked, Ariadne="error"), t + 1)  # pushes alarm out of the queue
+        self.assertNotIn("alarm", [k for k, _ in self.scene.events])
+        self.run_to(feed(**blocked, Ariadne="error"), t + 40, t + 1.1)
+        self.assertEqual(self.scene.mood, "blocked")
+
     def test_every_act_and_reaction_plays_to_the_end(self):
         self.scene.draw(feed(Iris="working"), 0)
         for name in sc.ANIMATIONS:

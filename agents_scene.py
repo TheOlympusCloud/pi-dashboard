@@ -628,6 +628,8 @@ class Scene:
             kind, who = self.events.pop(0)
             self.act = f"react_{kind}"
             yield from getattr(self, f"react_{kind}")(who)
+        if self.mood != self.goal:  # its mood reaction was cut from a full queue
+            self._set_mood(self.goal)
         self.reacting = False
         self.start("director", self.director(), 400)
 
