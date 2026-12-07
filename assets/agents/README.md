@@ -35,7 +35,7 @@ Idle and blocked are still images: nothing is redrawn until the state changes. W
 blender -b --factory-startup --python-exit-code 1 --python assets/agents/tools/render_scene.py -- /path/to/renders
 python3 assets/agents/tools/halftone.py /path/to/renders
 python3 assets/agents/tools/preview.py --check
-python3 assets/agents/tools/preview.py --gif working.gif --stills stills.png --font /usr/share/consolefonts/FullGreek-TerminusBold16.psf.gz
+python3 assets/agents/tools/preview.py --gif working.gif --stills stills.png --font /usr/share/consolefonts/Uni2-TerminusBold16.psf.gz
 ```
 
 Without `--font`, the preview text is drawn with DejaVu Sans Mono Bold in the same cells, which is close but not identical.

@@ -5,22 +5,19 @@ Standard library only. Draws into a back buffer and copies just the changed
 bands into the mmapped framebuffer; fbtft's deferred I/O then sends only those
 lines over SPI. Between updates the process sleeps in select().
 
-The Agents page is a character-cell scene (assets/agents): only rows with
-changed cells are repainted, at most once per TICK, and only while it is shown.
+The Agents page is a 1-bit scene (assets/agents): only the lines that changed
+are repainted, at most once per TICK_MS, and only while it is shown.
 """
 
-import functools
-import heapq
 import json
 import math
 import mmap
 import os
+import re
 import select
 import socket
 import struct
-import textwrap
 import time
-import types
 import zlib
 
 W, H = 480, 320
@@ -28,12 +25,11 @@ STATUS_H, ROW_H, ROWS = 24, 30, 8
 TABS_Y = STATUS_H + ROW_H * ROWS
 MAX_TABS = 4
 FB_NAME, TOUCH_NAME = "fb_hx8357d", "stmpe-ts"
-# FullGreek is the only 8x16 Terminus charset on the Pi with the block glyphs (▀▄▌▐) the agent art uses
 SMALL_FONT, BIG_FONT = (
-    f"/usr/share/consolefonts/{n}.psf.gz" for n in ("FullGreek-TerminusBold16", "Uni2-TerminusBold24x12")
+    f"/usr/share/consolefonts/{n}.psf.gz" for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12")
 )
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "agents")
-TICK_MS, PAGE_S = 500, 4  # frame budget: at most 2 panel redraws a second; a long task title shows a page for 4 s
+TICK_MS = 500  # frame budget: the Agents page redraws at most twice a second
 MAX_AGENTS, MAX_TITLE = 32, 200
 # Adafruit's X11 matrix for the 3.5" resistive PiTFT at rotate=90: raw y -> x, raw x -> inverted y.
 TOUCH_CAL = "108,3850,3968,217,1"
@@ -58,7 +54,7 @@ class Font:
     """PSF1/PSF2 console font (Terminus from console-setup); glyphs are rendered to RGB565 on first use."""
 
     def __init__(self, raw):
-        self.raw, self.map, self.cache, self.row_cache = raw, {}, {}, {}
+        self.raw, self.map, self.cache = raw, {}, {}
         if raw[:2] == b"\x36\x04":
             mode, self.h = raw[2], raw[3]
             self.w, self.off, self.size, n = 8, 4, raw[3], 512 if mode & 1 else 256
@@ -99,15 +95,6 @@ class Font:
             g = self.cache[key] = b"".join(px)
         return g
 
-    def rows(self, ch, fg, bg):
-        """The glyph as a tuple of pixel rows, so cells of any colours can be painted side by side (Screen.cells)."""
-        key = (self.map.get(ch, self.fallback), fg, bg)
-        r = self.row_cache.get(key)
-        if r is None:
-            g, n = self.glyph(ch, fg, bg), self.w * 2
-            r = self.row_cache[key] = tuple(g[i : i + n] for i in range(0, len(g), n))
-        return r
-
 
 class Screen:
     """Back buffer in the framebuffer's layout; flush() copies whole lines into the framebuffer."""
@@ -131,12 +118,10 @@ class Screen:
             o = ((y + r) * self.w + x) * 2
             self.buf[o : o + len(line)] = line
 
-    def cells(self, x, y, glyphs):
-        """Paints glyphs given as pixel rows (Font.rows) side by side from (x, y); the joins run in C."""
-        n = len(glyphs) * len(glyphs[0][0])
-        for r, parts in enumerate(zip(*glyphs)):
-            o = ((y + r) * self.w + x) * 2
-            self.buf[o : o + n] = b"".join(parts)
+    def lines(self, y, lines):
+        """Sets whole lines from line y on; each line is w RGB565 pixels."""
+        o, data = y * self.w * 2, b"".join(lines)
+        self.buf[o : o + len(data)] = data
 
     def flush(self, y0, y1):
         a, b = y0 * self.w * 2, y1 * self.w * 2
@@ -362,223 +347,138 @@ class Dashboard:
 
 
 class Art:
-    """Agents scene assets in the format of assets/agents/README.md, checked and turned into RGB565 cells.
+    """Agents scene assets in the format of assets/agents/README.md, turned into RGB565 screen lines.
 
-    background[row][col] is (glyph, fg, bg); a sprite frame is rows of (glyph, fg), with None where transparent.
-    Raises ValueError for anything that would draw wrongly.
+    scenes[state] is the scene as full-width lines; loop is (first line, frames, frame ms) for the part of the
+    working scene that moves, each frame the full-width lines it covers. labels are (name, NAME, x, y) and task is
+    (x, y, chars, cycle ms), all on screen. Raises ValueError for anything that would draw wrongly.
     """
 
     def __init__(self, root, font):
         m = json.loads(_read(f"{root}/manifest.json"))
-        cols, rows = m["grid"]["cols"], m["grid"]["rows"]
-        if (m["cell"]["w"], m["cell"]["h"], cols * font.w, rows * font.h) != (font.w, font.h, W, TABS_Y - STATUS_H):
-            raise ValueError(f"a {cols}x{rows} grid of {m['cell']} cells does not fill the panel in {font.w}x{font.h}")
-        pal = {k: rgb565(*v) for k, v in m["palette"].items()}
+        panel, scene, cell = m["panel"], m["scene"], m["font"]
+        if (cell["cell_w"], cell["cell_h"]) != (font.w, font.h):
+            raise ValueError(f"the art is laid out in {cell['cell_w']}x{cell['cell_h']} cells, not {font.w}x{font.h}")
+        if (panel["x"], panel["y"], panel["w"], panel["h"]) != (0, STATUS_H, W, TABS_Y - STATUS_H):
+            raise ValueError(f"the panel {panel} is not the space between the status bar and the tabs")
+        if (scene["x"], scene["y"], scene["w"]) != (0, 0, W) or not 0 < scene["h"] <= panel["h"]:
+            raise ValueError("the scene must fill the panel's width from its top")
+        colors = {k: rgb565(*v) for k, v in m["colors"].items()}
+        paper, ink, h = colors["paper"], colors["ink"], scene["h"]
+        bits = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
 
-        def colour(key, default):
-            c = default if key in ". " else pal.get(key)
-            if c is None:
-                raise ValueError(f"unknown colour key {key!r}")
-            return c
+        def lines(path, w, h):
+            """A binary PBM of w x h px as RGB565 lines; a set bit is ink."""
+            data, stride = _read(f"{root}/{path}"), (w + 7) // 8
+            head = re.match(rb"P4\s+(\d+)\s+(\d+)\s", data)
+            if not head or (int(head[1]), int(head[2])) != (w, h) or len(data) - head.end() != stride * h:
+                raise ValueError(f"{path} is not a {w}x{h} binary PBM")
+            px = b"".join(map(bits.__getitem__, data[head.end() :]))
+            return [px[o : o + w * 2] for o in range(0, h * stride * 16, stride * 16)]
 
-        fg0, bg0 = colour(m["default_fg"], None), colour(m["default_bg"], None)
-        lines = _read(f"{root}/{m['background']['file']}").decode().split("\n")
-        if len(lines) < 3 * rows or any(len(x) > cols for x in lines[: 3 * rows]):
-            raise ValueError(f"background must be 3 layers of {rows} lines, each at most {cols} cells")
-        g = [x.ljust(cols) for x in lines[:rows]]
-        f, b = ([x.ljust(cols, ".") for x in lines[i * rows : (i + 1) * rows]] for i in (1, 2))
-        self.background = [
-            [(g[r][c], colour(f[r][c], fg0), colour(b[r][c], bg0)) for c in range(cols)] for r in range(rows)
+        states = scene["states"]
+        self.scenes = {s: lines(states[s]["image"], W, h) for s in ("idle", "blocked", "working")}
+        loop, still = states["working"]["loop"], self.scenes["working"]
+        x, y, w, lh, n, ms = (loop[k] for k in ("x", "y", "w", "h", "frames", "frame_ms"))
+        if not (0 <= x and x + w <= W and 0 <= y and y + lh <= h and n > 0 and ms >= TICK_MS):
+            raise ValueError(f"the working loop leaves the scene or is faster than {TICK_MS} ms a frame")
+        raw = lines(loop["file"], w, lh * n)
+        frames = [
+            [still[y + r][: x * 2] + raw[f * lh + r] + still[y + r][(x + w) * 2 :] for r in range(lh)] for f in range(n)
         ]
+        self.loop = (y, frames, ms)
 
-        sw, sh, clear = m["sprite"]["w"], m["sprite"]["h"], m["sprite"].get("transparent", " ")
-        self.sprite_w, self.sprite_h, self.slots = sw, sh, []
-        for a in m["agents"]:
-            own, frames, text, i = colour(a["color"], None), {}, _read(f"{root}/{a['file']}").decode().split("\n"), 0
-            while i < len(text):
-                line, i = text[i], i + 1
-                if line.startswith("@"):
-                    block, i = text[i : i + 2 * sh], i + 2 * sh
-                    if len(block) < 2 * sh or any(len(x) > sw for x in block):
-                        raise ValueError(f"{a['file']} {line}: frame is not {sw}x{sh} glyphs and colours")
-                    frames[line[1:].strip()] = [
-                        [
-                            None if ch == clear else (ch, colour(k, own))
-                            for ch, k in zip(gl.ljust(sw), kl.ljust(sw, "."))
-                        ]
-                        for gl, kl in zip(block[:sh], block[sh:])
-                    ]
-                elif line and not line.startswith("#"):
-                    raise ValueError(f"{a['file']} line {i}: text outside a frame")
-            states = {}
-            for state in ("idle", "working", "blocked"):
-                names = a["states"].get(state)
-                if not names or any(n not in frames for n in names):
-                    raise ValueError(f"{a['name']}: state {state!r} has missing frames")
-                states[state] = (names, int(m["frame_ms"].get(state, 0)))
-                if states[state][1] < 0:
-                    raise ValueError(f"frame_ms for {state!r} is negative")
-            col, row = a["slot"]["col"], a["slot"]["row"]
-            marker, task = (
-                (a["marker"]["col"], a["marker"]["row"]),
-                (a["task"]["col"], a["task"]["row"], a["task"]["width"]),
-            )
-            if not (
-                0 <= col <= cols - sw
-                and 0 <= row <= rows - sh
-                and 0 <= marker[0] < cols
-                and 0 <= marker[1] < rows
-                and 1 <= task[2] <= cols - task[0]
-                and 0 <= task[0]
-                and 0 <= task[1] < rows
-            ):
-                raise ValueError(f"{a['name']}: sprite, marker or task is off the grid")
-            self.slots.append(
-                types.SimpleNamespace(
-                    name=a["name"].lower(), col=col, row=row, frames=frames, states=states, marker=marker, task=task
-                )
-            )
-        self.markers = {
-            s: (m["markers"][s]["glyph"], colour(m["markers"][s]["fg"], None)) for s in ("idle", "working", "blocked")
-        }
-        self.ambient = []
-        for spot in m.get("ambient", []):
-            frames = [(fr["glyph"], colour(fr["fg"], fg0), int(fr["ms"])) for fr in spot["frames"]]
-            if (
-                not frames
-                or min(fr[2] for fr in frames) <= 0
-                or not (0 <= spot["col"] < cols and 0 <= spot["row"] < rows)
-            ):
-                raise ValueError(f"ambient spot {spot.get('name')}: bad frames or off the grid")
-            self.ambient.append(types.SimpleNamespace(col=spot["col"], row=spot["row"], frames=frames))
+        def place(box, chars, what):
+            """Screen position of a text box, which must lie in the panel below the scene."""
+            bx, by = box["x"], box["y"] + STATUS_H
+            if not (0 <= bx and bx + chars * font.w <= W and STATUS_H + h <= by and by + font.h <= TABS_Y):
+                raise ValueError(f"{what} is not in the panel below the scene")
+            return bx, by
+
+        self.labels = [
+            (a["name"].lower(), a["name"].upper(), *place(a["label"], len(a["name"]), a["name"])) for a in m["agents"]
+        ]
+        t = m["task"]
+        if t["cycle_ms"] < TICK_MS:
+            raise ValueError(f"the task line changes faster than every {TICK_MS} ms")
+        self.task = (*place(t, t["chars"], "the task line"), t["chars"], t["cycle_ms"])
+        looks = {"inverted": (paper, ink), **{k: (c, paper) for k, c in colors.items()}}
+        if any(m["labels"].get(s) not in looks for s in ("idle", "working", "blocked")):
+            raise ValueError(f"labels {m['labels']} need a colour for idle, working and blocked")
+        self.looks = {s: looks[m["labels"][s]] for s in ("idle", "working", "blocked")}
+        self.paper, self.ink, self.text_y = paper, ink, STATUS_H + h
 
 
-@functools.lru_cache(maxsize=64)
-def task_pages(issue, title, width):
-    """'ISSUE title' cut at word breaks into pages of at most width cells; the issue id stays on every page.
-
-    Pages instead of a marquee: a marquee repaints the whole line every step, a page flip once every PAGE_S.
-    """
-    text = f"{issue} {title}".strip()
-    if len(text) <= width:
-        return (text,)
-    head = f"{issue} " if issue and len(issue) < width // 2 else ""
-    return tuple(head + line for line in textwrap.wrap(title if head else text, width - len(head))) or (text[:width],)
+def task_line(agent, width):
+    """'NAME  ISSUE title' for the task line, cut to width with a '~' at the end."""
+    name, _, issue, title = agent
+    text = f"{name.upper()}  " + " ".join(p for p in (issue, title) if p)
+    return text if len(text) <= width else text[: width - 1] + "~"
 
 
-SCENE_STATE = {"working": "working", "idle": "idle"}  # any other Multica agent status draws the blocked frames
+SCENE_STATE = {"working": "working", "idle": "idle"}  # any other Multica agent status counts as blocked
 
 
 class Panel:
-    """The Agents page: Art as a grid of character cells.
+    """The Agents page: one scene for all agents (working if any works, else blocked if any is, else idle), their
+    names coloured by state, and a task line that cycles through the agents with a task.
 
-    Each element (ambient spot, sprite, marker, task line) has a timeline of frames, and a queue orders the
-    elements by when their next frame is due. A draw handles only the due elements, finds the cells that differ
-    from the screen, and repaints each touched row from its first to its last changed cell. Time is quantised to
-    TICK_MS, so changes that fall in one tick share one flush; wake says when the next change is due.
+    The panel remembers the scene lines on screen, so a draw repaints only the band from the first to the last line
+    that differs: the whole scene on a state change, while working the lines of the loop that moved. fbtft sends
+    a band as one range of lines anyway. The text under the scene is repainted whole when a colour or the task
+    changes. wake says when the next frame or task is due.
     """
 
     def __init__(self, screen, font, art):
-        self.s, self.font, self.art, self.composed = screen, font, art, {}
+        self.s, self.font, self.art = screen, font, art
         self.reset()
 
     def reset(self):
-        """Forget what is on screen: the next draw paints every cell."""
-        self.cells, self.shown, self.wake, self.agents, self.timeline, self.queue = {}, {}, None, None, [], []
+        """Forget what is on screen: the next draw paints everything."""
+        self.shown, self.text, self.state, self.agents, self.wake = None, None, None, None, None
 
     def draw(self, agents, now):
-        """Repaint what changed by tick `now` (monotonic seconds); returns the flushed bands."""
-        ms = int(now * 1000) // TICK_MS * TICK_MS
-        self.pending = {}
-        if not self.cells:
-            self._put((c, r, cell) for r, line in enumerate(self.art.background) for c, cell in enumerate(line))
-        if agents != self.agents:  # timelines restart, so a new task title starts on its first page
-            self.agents, self.timeline, self.epoch = agents, self._timeline(agents), ms
-            self.queue = [(ms, i) for i in range(len(self.timeline))]  # (due ms, element index), a heap
-        while self.queue and self.queue[0][0] <= ms:
-            i = heapq.heappop(self.queue)[1]
-            name, frames, cycle = self.timeline[i]
-            pos, k = (ms - self.epoch) % cycle if cycle else 0, 0
-            while k + 1 < len(frames) and frames[k + 1][0] <= pos:
-                k += 1
-            _, key, cells, args = frames[k]
-            self._show(name, key, cells, *args)
-            if cycle:
-                heapq.heappush(self.queue, (ms - pos + (frames[k + 1][0] if k + 1 < len(frames) else cycle), i))
-        self.wake = -(-self.queue[0][0] // TICK_MS) * TICK_MS / 1000 if self.queue else None
-        return self._paint()
+        """Repaint what changed by `now` (monotonic seconds); returns the flushed bands."""
+        art, ms = self.art, int(now * 1000)
+        feed = {a[0].lower(): a[1] for a in agents}
+        missing = "idle" if feed else "unknown"  # an empty feed means no data yet, not all idle
+        looks = tuple(SCENE_STATE.get(feed.get(name, missing), "blocked") for name, *_ in art.labels)
+        states = {*looks, *(SCENE_STATE.get(s, "blocked") for s in feed.values())}
+        state = next(s for s in ("working", "blocked", "idle") if s in states)
+        if state != self.state:
+            self.state, self.loop_epoch = state, ms
+        if agents != self.agents:  # the task line starts again from its first agent
+            self.agents, self.task_epoch = agents, ms
+            self.tasks = [task_line(a, art.task[2]) for a in agents if a[2] or a[3]]
+        lines, due = art.scenes[state], []
+        if state == "working":
+            y, frames, frame_ms = art.loop
+            n = (ms - self.loop_epoch) // frame_ms
+            lines = lines[:y] + frames[n % len(frames)] + lines[y + len(frames[0]) :]
+            due.append(self.loop_epoch + (n + 1) * frame_ms)
+        task, cycle_ms = "", art.task[3]
+        if self.tasks:
+            n = (ms - self.task_epoch) // cycle_ms
+            task = self.tasks[n % len(self.tasks)]
+            if len(self.tasks) > 1:
+                due.append(self.task_epoch + (n + 1) * cycle_ms)
+        self.wake = min(due) / 1000 if due else None
 
-    def _timeline(self, agents):
-        """(element, frames, cycle ms or 0 when still) per element; a frame is (start ms, key, cells, args)."""
-        art, page_ms, out = self.art, PAGE_S * 1000, []
-        for i, spot in enumerate(art.ambient):
-            under, frames, start = art.background[spot.row][spot.col], [], 0
-            for ch, fg, length in spot.frames:
-                frames.append((start, (ch, fg), self._one, (spot.col, spot.row, (ch, fg, under[2]))))
-                start += length
-            out.append((("spot", i), frames, start))
-        feed = {a[0].lower(): a for a in agents}
-        missing = ("", "idle" if feed else "unknown", "", "")  # an empty feed means no data yet, not all idle
-        for slot in art.slots:
-            _, status, issue, title = feed.get(slot.name, missing)
-            state = SCENE_STATE.get(status, "blocked")
-            names, length = slot.states[state]
-            names = names if length else names[:1]
-            frames = [(i * length, n, self._sprite, (slot, n)) for i, n in enumerate(names)]
-            out.append((("sprite", slot.name), frames, length * len(names) if len(names) > 1 else 0))
-            mark, under = art.markers[state], art.background[slot.marker[1]][slot.marker[0]]
-            out.append((("marker", slot.name), [(0, state, self._one, (*slot.marker, (*mark, under[2])))], 0))
-            pages, fg = task_pages(issue, title, slot.task[2]), RED if state == "blocked" else FG
-            frames = [(i * page_ms, (p, fg), self._text, (slot.task, p, fg)) for i, p in enumerate(pages)]
-            out.append((("task", slot.name), frames, page_ms * len(pages) if len(pages) > 1 else 0))
-        return out
-
-    def _show(self, element, key, cells, *args):
-        if self.shown.get(element, _UNDRAWN) != key:
-            self.shown[element] = key
-            self._put(cells(*args))
-
-    @staticmethod
-    def _one(col, row, cell):
-        return [(col, row, cell)]
-
-    def _put(self, cells):
-        for c, r, cell in cells:
-            if self.cells.get((c, r)) != cell:
-                self.cells[c, r] = cell
-                span = self.pending.setdefault(r, [c, c])
-                span[0], span[1] = min(span[0], c), max(span[1], c)
-
-    def _sprite(self, slot, frame):
-        out = self.composed.get((slot.name, frame))  # the background under a sprite never changes
-        if out is None:
-            out = self.composed[slot.name, frame] = []
-            for r, line in enumerate(slot.frames[frame]):
-                for c, cell in enumerate(line):
-                    under = self.art.background[slot.row + r][slot.col + c]
-                    out.append((slot.col + c, slot.row + r, under if cell is None else (*cell, under[2])))
-        return out
-
-    def _text(self, task, text, fg):
-        col, row, width = task
-        line = self.art.background[row]
-        return [
-            (col + i, row, (text[i], fg, line[col + i][2]) if i < len(text) else line[col + i]) for i in range(width)
-        ]
-
-    def _paint(self):
-        """Paints each touched row from its first to its last changed cell, flushes those rows; returns the bands.
-
-        One span per row: on the B+ a Python call per run of cells costs more than repainting a few unchanged ones.
-        """
-        f, bands = self.font, []
-        for r in sorted(self.pending):
-            (c0, c1), y = self.pending[r], STATUS_H + r * f.h
-            self.s.cells(c0 * f.w, y, [f.rows(*self.cells[c, r]) for c in range(c0, c1 + 1)])
-            if bands and bands[-1][1] == y:
-                bands[-1] = (bands[-1][0], y + f.h)
-            else:
-                bands.append((y, y + f.h))
+        bands = []
+        changed = [i for i, x in enumerate(lines) if self.shown is None or x != self.shown[i]]
+        self.shown = lines
+        if changed:
+            y0, y1 = changed[0], changed[-1] + 1
+            self.s.lines(STATUS_H + y0, lines[y0:y1])
+            bands.append((STATUS_H + y0, STATUS_H + y1))
+        if (looks, task) != self.text:
+            self.text = looks, task
+            s, f, (x, y, chars, _) = self.s, self.font, art.task
+            s.fill(0, art.text_y, W, TABS_Y - art.text_y, art.paper)
+            for (_, name, lx, ly), look in zip(art.labels, looks):
+                s.text(lx, ly, name, f, *art.looks[look])
+            s.text(x + (chars - len(task)) * f.w // 2, y, task, f, art.ink, art.paper)
+            bands.append((art.text_y, TABS_Y))
         for y0, y1 in bands:
             self.s.flush(y0, y1)
         return bands

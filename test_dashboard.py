@@ -80,12 +80,10 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(fb[:8], b"\x11" * 8)
         self.assertEqual(fb[16:], b"\x11" * 8)
 
-    def test_cells_paint_glyph_rows_side_by_side(self):
-        fb = bytearray(4 * 2 * 2)
-        s = d.Screen(4, 2, fb)
-        font = d.Font(psf2([[0b10, 0b01]], 2, 2, {0: "A"}))
-        s.cells(0, 0, [font.rows("A", FG, BG), font.rows("A", BG, FG)])
-        self.assertEqual(s.buf, FG + BG + BG + FG + BG + FG + FG + BG)
+    def test_lines_set_whole_lines(self):
+        s = d.Screen(2, 3, bytearray(2 * 3 * 2))
+        s.lines(1, [FG + BG, BG + FG])
+        self.assertEqual(s.buf, BG * 2 + FG + BG + BG + FG)
 
     def test_text_is_clipped_at_right_edge(self):
         s = d.Screen(4, 1, bytearray(8))
@@ -281,66 +279,75 @@ class DashboardTest(unittest.TestCase):
 
 
 ART = pathlib.Path(__file__).resolve().with_name("assets") / "agents"
+PAPER, INK, DIM = d.rgb565(0, 0, 0), d.rgb565(255, 255, 255), d.rgb565(128, 128, 128)
+SCENE_H, TEXT_Y = 208, d.STATUS_H + 208  # the test art's scene height and the screen line its text starts on
 
 
 def font16():
-    """8x16 font: '?' is solid, so any glyph the font lacks paints the whole cell in its foreground colour."""
-    return d.Font(psf2([[0xFF] * 16, [0] * 16], 8, 16, {0: "?", 1: " "}))
+    """8x16 font: '?' has its top half set, so any glyph the font lacks shows its fg above its bg."""
+    return d.Font(psf2([[0xFF] * 8 + [0] * 8, [0] * 16], 8, 16, {0: "?", 1: " "}))
+
+
+def pbm(w, rows):
+    """Binary PBM of w px wide from rows of bits, given as ints with the leftmost pixel in the top bit."""
+    stride = (w + 7) // 8
+    return b"P4\n%d %d\n" % (w, len(rows)) + b"".join((r << (stride * 8 - w)).to_bytes(stride, "big") for r in rows)
+
+
+FULL = (1 << d.W) - 1
 
 
 def write_art(root, **changes):
-    """A tiny but complete art set (one agent, one ambient spot) on the full 60x15 grid."""
+    """A small but complete art set for two agents. Scenes: idle is all paper, blocked all ink, working has ink on
+    line 10. The working loop is 16x4 px at 8,10 in 3 frames: frame 0 is the still, 1 adds line 12, 2 adds 12 and 13.
+    """
     manifest = {
-        "cell": {"w": 8, "h": 16},
-        "grid": {"cols": 60, "rows": 15, "origin_px": [0, 24]},
-        "palette": {"k": [0, 0, 0], "w": [255, 255, 255], "r": [255, 0, 0], "b": [0, 0, 255]},
-        "default_fg": "w",
-        "default_bg": "k",
-        "background": {"file": "bg.txt"},
-        "sprite": {"w": 2, "h": 2, "transparent": " "},
-        "frame_ms": {"idle": 0, "working": 1000, "blocked": 0},
-        "markers": {
-            "idle": {"glyph": ".", "fg": "w"},
-            "working": {"glyph": ">", "fg": "b"},
-            "blocked": {"glyph": "!", "fg": "r"},
+        "panel": {"x": 0, "y": 24, "w": 480, "h": 240},
+        "font": {"name": "test", "cell_w": 8, "cell_h": 16},
+        "colors": {"paper": [0, 0, 0], "ink": [255, 255, 255], "dim": [128, 128, 128]},
+        "scene": {
+            "x": 0,
+            "y": 0,
+            "w": 480,
+            "h": SCENE_H,
+            "states": {
+                "idle": {"image": "idle.pbm"},
+                "blocked": {"image": "blocked.pbm"},
+                "working": {
+                    "image": "working.pbm",
+                    "loop": {"file": "loop.pbm", "x": 8, "y": 10, "w": 16, "h": 4, "frames": 3, "frame_ms": 1000},
+                },
+            },
         },
+        "labels": {"idle": "dim", "working": "ink", "blocked": "inverted"},
+        "task": {"x": 0, "y": 224, "chars": 20, "cycle_ms": 4000},
         "agents": [
-            {
-                "name": "Hermes",
-                "file": "hermes.txt",
-                "color": "b",
-                "slot": {"col": 0, "row": 0},
-                "states": {"idle": ["i"], "working": ["w1", "w2"], "blocked": ["x"]},
-                "marker": {"col": 2, "row": 0},
-                "task": {"col": 0, "row": 2, "width": 12},
-            }
-        ],
-        "ambient": [
-            {
-                "col": 5,
-                "row": 0,
-                "frames": [{"glyph": ".", "fg": "w", "ms": 1200}, {"glyph": "*", "fg": "w", "ms": 800}],
-            }
+            {"name": "Hermes", "label": {"x": 0, "y": 208, "chars": 6}},
+            {"name": "Zeus", "label": {"x": 64, "y": 208, "chars": 4}},
         ],
     }
-    manifest.update(changes.pop("manifest", {}))
-    bg = ["######", "#", "------"] + [""] * 12 + ["wwwwww"] + [""] * 14 + ["", "", "rrrrrr"] + [""] * 12
-    sprite = "# test\n@i\no\n/\\\n\n\n@w1\no/\n/\\\n.r\n\n@w2\no\\\n/\\\n.r\n\n@x\nx\n\nr\n\n"
-    files = {"manifest.json": json.dumps(manifest), "bg.txt": "\n".join(bg), "hermes.txt": sprite}
+    for key, value in changes.pop("manifest", {}).items():
+        manifest[key] = value
+    on = 0xFFFF
+    files = {
+        "manifest.json": json.dumps(manifest).encode(),
+        "idle.pbm": pbm(d.W, [0] * SCENE_H),
+        "blocked.pbm": pbm(d.W, [FULL] * SCENE_H),
+        "working.pbm": pbm(d.W, [0] * 10 + [FULL] + [0] * (SCENE_H - 11)),
+        "loop.pbm": pbm(16, [on, 0, 0, 0] + [on, 0, on, 0] + [on, 0, on, on]),
+    }
     files.update(changes)
-    for name, text in files.items():
-        (root / name).write_text(text, encoding="utf-8")
+    for name, data in files.items():
+        (root / name).write_bytes(data)
     return root
 
 
-class CountingScreen(d.Screen):
-    def __init__(self, *a):
-        super().__init__(*a)
-        self.painted = 0
+def line(screen, y):
+    return bytes(screen.buf[y * d.W * 2 : (y + 1) * d.W * 2])
 
-    def cells(self, x, y, glyphs):
-        self.painted += len(glyphs)
-        super().cells(x, y, glyphs)
+
+def pixel(screen, x, y):
+    return bytes(screen.buf[(y * d.W + x) * 2 : (y * d.W + x + 1) * 2])
 
 
 class ArtTest(unittest.TestCase):
@@ -354,37 +361,47 @@ class ArtTest(unittest.TestCase):
     def test_shipped_art_loads(self):
         art = d.Art(str(ART), font16())
         self.assertEqual(
-            [s.name for s in art.slots], ["atlas", "daedalus", "iris", "argus", "talos", "ariadne", "janus"]
+            [a[0] for a in art.labels], ["atlas", "daedalus", "iris", "argus", "talos", "ariadne", "janus"]
         )
-        self.assertEqual(len(art.background), 15)
-        self.assertTrue(all(len(row) == 60 for row in art.background))
-        for slot in art.slots:
-            self.assertEqual(set(slot.states), {"idle", "working", "blocked"})
+        self.assertEqual(set(art.scenes), {"idle", "blocked", "working"})
+        for lines in art.scenes.values():
+            self.assertEqual(len(lines), 208)
+            self.assertTrue(all(len(x) == d.W * 2 for x in lines))
+        y, frames, _ = art.loop
+        self.assertEqual((y, len(frames), len(frames[0])), (23, 12, 185))
+        self.assertEqual(frames[0], art.scenes["working"][23:208])  # the loop starts from the still
 
-    def test_sprite_layers_and_defaults(self):
+    def test_set_bits_are_ink_and_clear_bits_paper(self):
         art = d.Art(str(write_art(self.root)), font16())
-        (slot,) = art.slots
-        blue, red, white, black = (d.rgb565(*c) for c in ((0, 0, 255), (255, 0, 0), (255, 255, 255), (0, 0, 0)))
-        self.assertEqual(slot.frames["w1"][0], [("o", blue), ("/", red)])  # '.': the agent's colour
-        self.assertEqual(slot.frames["w1"][1], [("/", blue), ("\\", blue)])  # missing colour line: the same
-        self.assertEqual(slot.frames["i"][0][1], None)  # space: transparent
-        self.assertEqual(art.background[0][0], ("#", white, black))
-        self.assertEqual(art.background[2][0], ("-", white, red))
+        self.assertEqual(art.scenes["idle"][0], PAPER * d.W)
+        self.assertEqual(art.scenes["blocked"][0], INK * d.W)
+        y, frames, ms = art.loop
+        self.assertEqual((y, len(frames), ms), (10, 3, 1000))
+        self.assertEqual(frames[1][2], PAPER * 8 + INK * 16 + PAPER * (d.W - 24))  # placed at x=8 in the still
+        self.assertEqual(frames[0], art.scenes["working"][10:14])
 
     def test_bad_art_is_rejected(self):
         manifest = json.loads(write_art(self.root).joinpath("manifest.json").read_text())
-        slot = manifest["agents"][0]
+        scene, loop = manifest["scene"], manifest["scene"]["states"]["working"]["loop"]
+
+        def working(**change):
+            states = {**scene["states"], "working": {"image": "working.pbm", "loop": {**loop, **change}}}
+            return {"manifest": {"scene": {**scene, "states": states}}}
+
         cases = {
-            "too few background lines": {"bg.txt": "#\n#"},
-            "unknown colour key": {"hermes.txt": "@i\no\n\nZ\n\n@w1\n\n\n\n\n@w2\n\n\n\n\n@x\n\n\n\n\n"},
-            "frame too wide": {"hermes.txt": "@i\nooo\n\n\n\n@w1\n\n\n\n\n@w2\n\n\n\n\n@x\n\n\n\n\n"},
-            "missing frame": {"manifest": {"agents": [{**slot, "states": {**slot["states"], "idle": ["nope"]}}]}},
-            "missing state": {"manifest": {"agents": [{**slot, "states": {"idle": ["i"], "working": ["w1"]}}]}},
-            "grid does not fill the panel": {"manifest": {"grid": {"cols": 59, "rows": 15, "origin_px": [0, 24]}}},
-            "sprite off the grid": {"manifest": {"agents": [{**slot, "slot": {"col": 59, "row": 0}}]}},
-            "task off the grid": {"manifest": {"agents": [{**slot, "task": {"col": 50, "row": 2, "width": 12}}]}},
-            "task width 0": {"manifest": {"agents": [{**slot, "task": {"col": 0, "row": 2, "width": 0}}]}},
-            "negative frame time": {"manifest": {"frame_ms": {"idle": 0, "working": -1, "blocked": 0}}},
+            "image of the wrong size": {"idle.pbm": pbm(d.W, [0] * (SCENE_H - 1))},
+            "truncated image": {"idle.pbm": pbm(d.W, [0] * SCENE_H)[:-1]},
+            "plain PBM": {"idle.pbm": b"P1\n1 1\n0\n"},
+            "loop of the wrong size": {"loop.pbm": pbm(16, [0] * 11)},
+            "loop off the scene": working(y=SCENE_H - 3),
+            "loop faster than the frame budget": working(frame_ms=d.TICK_MS - 1),
+            "task faster than the frame budget": {"manifest": {"task": {**manifest["task"], "cycle_ms": 0}}},
+            "label over the scene": {"manifest": {"agents": [{"name": "Hermes", "label": {"x": 0, "y": 200}}]}},
+            "label past the right edge": {"manifest": {"agents": [{"name": "Hermes", "label": {"x": 440, "y": 208}}]}},
+            "task below the panel": {"manifest": {"task": {**manifest["task"], "y": 232}}},
+            "unknown label colour": {"manifest": {"labels": {**manifest["labels"], "idle": "grey"}}},
+            "panel not under the status bar": {"manifest": {"panel": {**manifest["panel"], "y": 0}}},
+            "scene narrower than the panel": {"manifest": {"scene": {**scene, "w": 240}}},
         }
         for why, change in cases.items():
             with self.subTest(why), tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
@@ -393,126 +410,131 @@ class ArtTest(unittest.TestCase):
             d.Art(str(write_art(self.root)), d.Font(psf2([[0]], 4, 1, {0: "?"})))  # cell size differs from font
 
 
-class TaskPagesTest(unittest.TestCase):
-    def test_short_text_is_one_page(self):
-        self.assertEqual(d.task_pages("X-1", "Fix it", 12), ("X-1 Fix it",))
-        self.assertEqual(d.task_pages("", "", 12), ("",))
+class TaskLineTest(unittest.TestCase):
+    def test_name_issue_and_title(self):
+        self.assertEqual(d.task_line(("Iris", "working", "X-1", "Fix it"), 60), "IRIS  X-1 Fix it")
 
-    def test_long_title_pages_by_word_and_keeps_issue_id(self):
-        self.assertEqual(d.task_pages("X-1", "hello world again", 12), ("X-1 hello", "X-1 world", "X-1 again"))
+    def test_title_without_issue(self):
+        self.assertEqual(d.task_line(("Atlas", "unknown", "", "no update"), 60), "ATLAS  no update")
 
-    def test_every_page_fits(self):
-        pages = d.task_pages("OLYMPUS-440", "Pi Dashboard: Agents panel (Multica feed + animation)" * 3, 50)
-        self.assertTrue(all(len(p) <= 50 for p in pages))
-        self.assertTrue(all(p.startswith("OLYMPUS-440 ") for p in pages))
+    def test_long_line_is_cut_with_a_tilde(self):
+        text = d.task_line(("Iris", "working", "X-1", "word " * 20), 20)
+        self.assertEqual(text, "IRIS  X-1 word word~")
 
 
 class PanelTest(unittest.TestCase):
-    WORKING = (("Hermes", "working", "X-1", "hello world again"),)
+    WORKING = (("Hermes", "working", "X-1", "fix"),)
+    IDLE = (("Hermes", "idle", "", ""), ("Zeus", "idle", "", ""))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.font = font16()
         self.art = d.Art(str(write_art(pathlib.Path(self.tmp.name))), self.font)
-        self.screen = CountingScreen(d.W, d.H, bytearray(d.W * d.H * 2))
+        self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
         self.panel = d.Panel(self.screen, self.font, self.art)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def cell(self, col, row):
-        return self.panel.cells[col, row]
+    def scene_line(self, y):
+        return line(self.screen, d.STATUS_H + y)
 
-    def test_first_draw_paints_every_cell_once(self):
-        self.assertEqual(self.panel.draw(self.WORKING, 0), [(d.STATUS_H, d.STATUS_H + 240)])
-        self.assertEqual(self.screen.painted, 60 * 15)
+    def test_scene_is_working_then_blocked_then_idle(self):
+        cases = [
+            ((("Hermes", "working", "", ""), ("Zeus", "offline", "", "")), "working"),
+            ((("Apollo", "working", "", ""),), "working"),  # an agent without a label still counts
+            ((("Zeus", "error", "", ""),), "blocked"),
+            ((("Hermes", "idle", "", ""),), "idle"),  # Zeus is missing from the feed: idle
+            ((), "blocked"),  # an empty feed means no data yet, not all idle
+        ]
+        for agents, state in cases:
+            with self.subTest(agents):
+                self.panel.draw(agents, 0)
+                self.assertEqual(self.panel.state, state)
+                self.assertEqual([self.scene_line(y) for y in range(SCENE_H)], self.art.scenes[state])
 
-    def test_nothing_repaints_within_a_tick(self):
+    def test_first_draw_paints_the_whole_panel(self):
+        bands = self.panel.draw(self.IDLE, 0)
+        self.assertEqual(bands, [(d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
+
+    def test_nothing_repaints_within_a_frame(self):
         self.panel.draw(self.WORKING, 0)
-        self.screen.painted = 0
         self.assertEqual(self.panel.draw(self.WORKING, 0.99), [])
-        self.assertEqual(self.screen.painted, 0)
 
-    def test_animation_repaints_only_changed_cells(self):
+    def test_loop_repaints_only_the_lines_that_changed(self):
         self.panel.draw(self.WORKING, 0)
-        self.screen.painted = 0
-        self.assertEqual(self.panel.draw(self.WORKING, 1.0), [(d.STATUS_H, d.STATUS_H + 16)])
-        self.assertEqual(self.screen.painted, 1)  # w1 -> w2 differs in one cell
-        self.assertEqual(self.cell(1, 0)[0], "\\")
+        self.assertEqual(self.panel.draw(self.WORKING, 1.0), [(d.STATUS_H + 12, d.STATUS_H + 13)])
+        self.assertEqual(self.panel.draw(self.WORKING, 2.0), [(d.STATUS_H + 13, d.STATUS_H + 14)])
+        self.assertEqual(self.panel.draw(self.WORKING, 3.0), [(d.STATUS_H + 12, d.STATUS_H + 14)])  # back to 0
+        self.assertEqual(self.scene_line(12), self.art.scenes["working"][12])
 
-    def test_transparent_sprite_cells_show_background(self):
-        self.panel.draw((("Hermes", "idle", "", ""),), 0)
-        self.assertEqual(self.cell(1, 0), self.art.background[0][1])
-        self.assertEqual(self.cell(0, 0)[0], "o")
-        self.assertEqual(self.cell(0, 0)[2], self.art.background[0][0][2])  # sprite keeps the background colour
-
-    def test_marker_and_task_follow_state(self):
+    def test_a_late_draw_shows_the_frame_that_is_due(self):
         self.panel.draw(self.WORKING, 0)
-        self.assertEqual(self.cell(2, 0), (">", d.rgb565(0, 0, 255), d.rgb565(0, 0, 0)))
-        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 hello")
-        self.assertEqual(self.cell(0, 2)[1], d.FG)
-        self.panel.draw((("Hermes", "offline", "", "lost"),), 1)
-        self.assertEqual(self.cell(2, 0)[0], "!")
-        self.assertEqual(self.cell(0, 0)[0], "x")
-        self.assertEqual(self.cell(0, 2), ("l", d.RED, d.rgb565(255, 0, 0)))
+        self.panel.draw(self.WORKING, 2.5)  # frame 1 was never drawn
+        _, frames, _ = self.art.loop
+        self.assertEqual([self.scene_line(y) for y in range(10, 14)], frames[2])
 
-    def test_long_task_pages_repaint_only_the_task_row(self):
+    def test_loop_starts_from_frame_0_when_work_starts(self):
+        self.panel.draw(self.IDLE, 0)
+        self.panel.draw(self.WORKING, 5.5)
+        self.assertEqual([self.scene_line(y) for y in range(SCENE_H)], self.art.scenes["working"])
+        self.assertEqual(self.panel.wake, 6.5)
+
+    def test_labels_show_each_agents_state(self):
+        self.panel.draw((("Hermes", "working", "", ""), ("Zeus", "offline", "", "")), 0)
+        self.assertEqual((pixel(self.screen, 0, TEXT_Y), pixel(self.screen, 0, TEXT_Y + 15)), (INK, PAPER))
+        self.assertEqual((pixel(self.screen, 64, TEXT_Y), pixel(self.screen, 64, TEXT_Y + 15)), (PAPER, INK))
+        self.panel.draw((("Hermes", "idle", "", ""),), 1)
+        self.assertEqual(pixel(self.screen, 0, TEXT_Y), DIM)
+        self.assertEqual(pixel(self.screen, 64, TEXT_Y), DIM)  # missing from the feed: idle
+
+    def test_task_line_cycles_through_the_agents_with_a_task(self):
+        agents = (("Hermes", "working", "X-1", "fix"), ("Zeus", "idle", "", ""), ("Apollo", "working", "X-2", "go"))
+        self.panel.draw(agents, 0)
+        self.assertEqual(self.panel.text[1], "HERMES  X-1 fix")
+        self.assertEqual(self.panel.draw(agents, 4.0)[-1], (TEXT_Y, d.TABS_Y))
+        self.assertEqual(self.panel.text[1], "APOLLO  X-2 go")
+        self.panel.draw(agents, 8.0)
+        self.assertEqual(self.panel.text[1], "HERMES  X-1 fix")
+
+    def test_new_feed_starts_the_task_line_from_its_first_agent(self):
+        agents = (("Hermes", "working", "X-1", "fix"), ("Zeus", "working", "X-2", "go"))
+        self.panel.draw(agents, 0)
+        self.panel.draw(agents[::-1], 5.0)
+        self.assertEqual(self.panel.text[1], "ZEUS  X-2 go")
+
+    def test_centred_task_line_is_drawn_in_ink(self):
         self.panel.draw(self.WORKING, 0)
-        self.screen.painted = 0
-        bands = self.panel.draw(self.WORKING, d.PAGE_S)
-        self.assertIn((d.STATUS_H + 32, d.STATUS_H + 48), bands)
-        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 world")
+        x = (20 - len("HERMES  X-1 fix")) * 8 // 2  # 20 cells wide in the test art
+        self.assertEqual(pixel(self.screen, x - 1, TEXT_Y + 16), PAPER)
+        self.assertEqual(pixel(self.screen, x, TEXT_Y + 16), INK)
 
-    def test_cleared_task_restores_background(self):
+    def test_wake_is_the_next_frame_or_task(self):
+        self.panel.draw(self.IDLE, 0)
+        self.assertIsNone(self.panel.wake)  # a still scene and at most one task: nothing to wake for
         self.panel.draw(self.WORKING, 0)
-        self.panel.draw((("Zeus", "working", "X-9", "elsewhere"),), 1)  # agent no longer in the feed: idle, no task
-        self.assertEqual([self.cell(c, 2) for c in range(12)], self.art.background[2][:12])
-        self.assertEqual(self.cell(0, 0)[0], "o")
+        self.assertEqual(self.panel.wake, 1.0)
+        stale = (("Hermes", "unknown", "", "no update"), ("Zeus", "unknown", "", "no update"))
+        self.panel.draw(stale, 10)
+        self.assertEqual(self.panel.wake, 14.0)
 
-    def test_empty_feed_draws_every_agent_as_unknown(self):
-        self.panel.draw((), 0)  # no data yet: must not look like everyone idle
-        self.assertEqual(self.cell(0, 0)[0], "x")
-        self.assertEqual(self.cell(2, 0)[0], "!")
+    def test_reset_repaints_everything(self):
+        self.panel.draw(self.IDLE, 0)
+        self.panel.reset()
+        self.assertEqual(self.panel.draw(self.IDLE, 0), [(d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
 
-    def test_new_title_starts_on_its_first_page_for_a_full_page_time(self):
-        self.panel.draw((("Hermes", "idle", "", ""),), 0)
-        self.panel.draw(self.WORKING, 3.5)
-        self.panel.draw(self.WORKING, 4.0)
-        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 hello")
-        self.panel.draw(self.WORKING, 3.5 + d.PAGE_S)
-        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 world")
-
-    def test_wake_is_the_next_change_rounded_up_to_the_tick(self):
-        idle = (("Hermes", "idle", "", ""),)
-        self.panel.draw(idle, 0)
-        self.assertEqual(self.panel.wake, 1.5)  # ambient flips at 1.2 s, drawn on the 500 ms grid
-        self.panel.draw(idle, 1.5)
-        self.assertEqual(self.cell(5, 0)[0], "*")
-        self.assertEqual(self.panel.wake, 2.0)
-        self.panel.draw(self.WORKING, 2.0)
-        self.assertEqual(self.panel.wake, 3.0)
-
-    def test_no_wake_when_nothing_animates(self):
-        self.art.ambient = []
-        self.panel.draw((("Hermes", "idle", "", ""),), 0)
-        self.assertIsNone(self.panel.wake)
-
-    def test_shipped_art_paints_only_inside_its_elements(self):
+    def test_shipped_loop_repaints_only_its_moving_part(self):
         art = d.Art(str(ART), self.font)
         panel = d.Panel(self.screen, self.font, art)
-        agents = tuple((s.name.title(), "working", "OLYMPUS-1", "word " * 30) for s in art.slots)
+        y, frames, _ = art.loop
+        agents = tuple((name.title(), "working", "OLYMPUS-1", "word " * 30) for name, *_ in art.labels)
         panel.draw(agents, 0)
-        allowed = {(a.col, a.row) for a in art.ambient}
-        for s in art.slots:
-            allowed |= {(s.col + c, s.row + r) for c in range(art.sprite_w) for r in range(art.sprite_h)}
-            allowed |= {s.marker, *((s.task[0] + c, s.task[1]) for c in range(s.task[2]))}
-        before, t = dict(panel.cells), 0.0
-        while t < 60:
+        allowed = (d.STATUS_H + y, d.STATUS_H + y + len(frames[0]))
+        t = 0.0
+        while t < 30:
             t = panel.wake
-            panel.draw(agents, t)
-            changed = {k for k, v in panel.cells.items() if before[k] != v}
-            self.assertLessEqual(changed, allowed)
-            before = dict(panel.cells)
+            for y0, y1 in panel.draw(agents, t):
+                self.assertTrue(allowed[0] <= y0 < y1 <= allowed[1] or y0 >= d.STATUS_H + 208, (y0, y1))
 
 
 class AgentsPageTest(unittest.TestCase):
@@ -536,7 +558,7 @@ class AgentsPageTest(unittest.TestCase):
         self.dash.draw(0, "12:00")
         self.dash.tap(d.W - 1, d.H - 5)
         bands = self.dash.draw(0, "12:00")
-        self.assertEqual(bands, [(d.TABS_Y, d.H), (d.STATUS_H, d.TABS_Y)])
+        self.assertEqual(bands, [(d.TABS_Y, d.H), (d.STATUS_H, TEXT_Y), (TEXT_Y, d.TABS_Y)])
         self.assertEqual(self.dash.next_frame(), 1.0)
 
     def test_back_to_rows_repaints_rows_and_stops_animating(self):
@@ -548,7 +570,7 @@ class AgentsPageTest(unittest.TestCase):
         self.assertEqual(len(bands), d.ROWS + 1)
         self.assertIsNone(self.dash.next_frame())
         self.dash.tap(d.W - 1, d.H - 5)
-        self.assertIn((d.STATUS_H, d.TABS_Y), self.dash.draw(2, "12:00"))  # panel repaints in full
+        self.assertIn((d.STATUS_H, TEXT_Y), self.dash.draw(2, "12:00"))  # panel repaints in full
 
     def test_without_art_agents_show_as_rows(self):
         dash = d.Dashboard(self.screen, font16(), font16())

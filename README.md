@@ -12,16 +12,17 @@ Why no pygame: on this board it needs SDL2 from apt (root) before it can even im
 
 A 24 px status bar shows `live`, `connecting` or `offline Nm` and the clock. Below it are 8 rows of 30 px, and a tab bar of 56 px at the bottom, one tab per page (4 at most). A page with more than 8 items shows `+N more` in its last row.
 
-Text uses Terminus Bold from `/usr/share/consolefonts`: `FullGreek-TerminusBold16` (8x16; the only 8x16 charset there with the block glyphs `▀▄▌▐` the agent art uses) and `Uni2-TerminusBold24x12` for the rows.
+Text uses Terminus Bold from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the status bar and the Agents page, and `Uni2-TerminusBold24x12` for the rows.
 
 ### Agents page
 
-A page with `agents` (see the contract) is drawn as the scene in `assets/agents`: one character per agent in a temple, with idle, working and blocked frames, a state marker, and the issue the agent is working on. The format is in `assets/agents/README.md`.
+A page with `agents` (see the contract) is drawn as the scene in `assets/agents`: a black-and-white halftone picture of a small pet at a computer, the agent names under it and one task line. The format is in `assets/agents/README.md`.
 
-- **Only rows with changed cells are redrawn.** The scene is a 60x15 grid of 8x16 cells. Each element (a character, a marker, a task line, an ambient star or flame) has a timeline of frames. A redraw handles only the elements whose frame is due, finds the cells that differ from the screen, and repaints each touched row from its first to its last changed cell. Cells in between are repainted too, because on the B+ one span per row costs less than a call per run of cells.
-- **Frame budget:** at most 2 redraws a second (`TICK_MS = 500`). Changes due in the same tick share one flush, and between changes the process sleeps until the next one is due. All frame times in the art are whole seconds, so the scene wakes the process at most once a second while every agent is idle. Nothing animates while another page is shown.
-- **Long task titles** are shown in pages that fit the line, 4 s each, and the issue id stays on every page. A marquee would repaint the whole line on every step.
-- **States:** `working` draws the working loop, `idle` the idle frame, and any other status (for example `offline`, `error` or the aggregator's `unknown`) the blocked frame with the task in red. An agent in the art but missing from the feed shows as idle. An empty feed means there is no data yet, so every agent shows as blocked. Agents without a character in the art are not drawn.
+- **One scene for all agents:** `working` while any agent works (the pet types, a 12-frame loop), otherwise `blocked` while any agent is blocked (it stares at a warning), otherwise `idle` (it sleeps). `working` and `idle` are Multica statuses; any other status (for example `offline`, `error` or the aggregator's `unknown`) counts as blocked. An agent in the art but missing from the feed counts as idle. An empty feed means there is no data yet, so it counts as blocked.
+- **Names** are bright while the agent works, dim while it is idle and inverted while it is blocked. Agents without a name in the art still count for the scene and the task line.
+- **Task line:** `NAME  ISSUE title`, cut to 60 characters with a `~`. It cycles through the agents that have a task, one every 4 s, and starts again from the first when the feed changes. Normally only working agents have a task; while the aggregator is stale every agent shows its "no update from Multica".
+- **Only the lines that changed are redrawn.** The client keeps the scene as screen lines and repaints the band from the first to the last line that differs: the whole scene on a state change, about 185 lines of the moving part on each loop frame. fbtft sends one range of lines per update anyway. The text under the scene is repainted when a name's colour or the task changes. Between changes the process sleeps until the next frame or task is due. Nothing animates while another page is shown or while nobody works.
+- **Frame time:** one loop frame every 500 ms (`loop.frame_ms` in the manifest). Frame and task times under `TICK_MS` (500 ms) are rejected.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and the status bar turns red (`offline 3m`). Taps keep working.
@@ -139,16 +140,14 @@ These are the dashboard process's own numbers, measured with `/proc/<pid>/scheds
 | Active: every visible row changes on every 10 s poll | 0.53 % | 11.0 MB |
 | Stress: 1 s poll, every row changes every second | 4.9 % | 11.0 MB |
 
-With the Agents page (120 s windows, read from a local file, 10 s poll):
+With the Agents page (120 s windows, read from a local file, 10 s poll). "All tasks" adds the kernel, including fbtft sending the lines over SPI.
 
-| Case | CPU | RSS |
-|---|---|---|
-| A rows page shown (Lab), data unchanged | 0.05 % | 11.4 MB |
-| Agents page, every agent idle (only the stars and the flame move) | 0.31 % | 11.6 MB |
-| Agents page, 4 working, 3 long titles paging | 1.77 % | 11.7 MB |
-| Agents page, all 7 working, every title paging | 2.74 % | 11.7 MB |
+| Case | Process CPU | All tasks | RSS |
+|---|---|---|---|
+| Agents page, every agent idle (still scene) | 0.06 % | 0.22 % | 15.2 MB |
+| Agents page, 4 working (loop at 500 ms a frame, task line cycling) | 2.0 % | 3.5 % | 15.2 MB |
 
-On the B+ each redraw costs about 3 ms of CPU, however few cells change, so one ambient change a second costs about 0.3 %. The ambient timings are set in `assets/agents/tools/make_scene.py`.
+A loop frame costs about 10 ms of CPU in the process and flushes about 185 lines. The scene's screen lines take about 3.5 MB, so RSS is about 15 MB on every page since the halftone scene.
 
 | Draw | Time |
 |---|---|
@@ -157,7 +156,8 @@ On the B+ each redraw costs about 3 ms of CPU, however few cells change, so one 
 | Full redraw (tab switch) | ~180 ms |
 | One row | ~16 ms |
 | Status bar (clock) | ~10 ms |
-| Agents page, full scene (tab switch) | 125 ms, 400 ms the first time (cold glyph cache) |
+| Agents art, loaded at start-up | 420 ms CPU |
+| Agents page, full scene and text (first draw) | 88 ms CPU |
 
 ## Development
 
@@ -165,5 +165,5 @@ On the B+ each redraw costs about 3 ms of CPU, however few cells change, so one 
 python3 -m unittest        # tests, standard library only
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
-python3 assets/agents/tools/preview.py --check --font /usr/share/consolefonts/FullGreek-TerminusBold16.psf.gz
+python3 assets/agents/tools/preview.py --check
 ```
