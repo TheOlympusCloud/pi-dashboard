@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the Agents panel assets and render previews.
 
-    python3 assets/agents/tools/preview.py --check [--font Uni2-TerminusBold16.psf.gz]
+    python3 assets/agents/tools/preview.py --check [--font FullGreek-TerminusBold16.psf.gz]
     python3 assets/agents/tools/preview.py --scene scene.png --sheet sheet.png [--font ...]
 
 --check needs only the standard library. With --font it also checks that the Terminus font has every glyph.

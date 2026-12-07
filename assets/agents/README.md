@@ -2,7 +2,7 @@
 
 Character art for the Agents page: seven agents in a temple colonnade, with one task line per agent below.
 
-Everything is designed for the client's small font, `Uni2-TerminusBold16` (8x16 px cells). The panel is 60x15 cells (480x240 px) and starts at y=24, between the status bar and the tab bar.
+Everything is designed for the client's small font, `FullGreek-TerminusBold16` (8x16 px cells). The panel is 60x15 cells (480x240 px) and starts at y=24, between the status bar and the tab bar.
 
 | File | Content |
 |---|---|
@@ -33,7 +33,7 @@ Nothing here needs more than a few cells per tick:
 ## Check and preview
 
 ```sh
-python3 assets/agents/tools/preview.py --check --font /usr/share/consolefonts/Uni2-TerminusBold16.psf.gz
+python3 assets/agents/tools/preview.py --check --font /usr/share/consolefonts/FullGreek-TerminusBold16.psf.gz
 python3 assets/agents/tools/preview.py --scene scene.png --sheet sheet.png --font <same font>
 ```
 

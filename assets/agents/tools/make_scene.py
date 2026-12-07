@@ -10,7 +10,7 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent.parent
 
 # Character grid: the panel sits between the client's 24 px status bar and 56 px tab bar.
-CELL_W, CELL_H = 8, 16  # Uni2-TerminusBold16, the client's small font
+CELL_W, CELL_H = 8, 16  # FullGreek-TerminusBold16, the client's small font
 COLS, ROWS = 60, 15  # 480 x 240 px
 ORIGIN_PX = (0, 24)
 
@@ -21,7 +21,9 @@ ROW_SKY, ROW_BEAM, ROW_SPRITE, ROW_PLINTH, ROW_TASKS = 0, 1, 2, 7, 8
 NAME_W = 8  # longest name: Daedalus
 TASK_COL = 10
 
-WORK_FRAME_MS = 800
+# Every frame time is a whole second: the client draws at most twice a second, and with whole seconds the
+# idle scene wakes it at most once a second (README: Agents page, frame budget).
+WORK_FRAME_MS = 1000
 
 PALETTE = {
     "k": (12, 12, 14),  # panel background, same as the client's BG
@@ -72,9 +74,9 @@ SKY = {
 }
 # Twinkling stars: col -> ms the star stays dim before one short flash. Different lengths keep them out of step.
 TWINKLE = {8: 7000, 20: 11000, 31: 5000, 45: 13000}
-TWINKLE_FLASH_MS = 400
+TWINKLE_FLASH_MS = 1000
 BRAZIER_COL = 59
-FLAME = [("^", "a", 600), ("'", "y", 400), ('"', "a", 500), ("^", "r", 700)]
+FLAME = [("^", "a", 1000), ("'", "y", 1000), ('"', "a", 2000), ("^", "r", 1000)]
 
 
 def build_background():
@@ -154,7 +156,7 @@ def build_manifest():
     )
     return {
         "version": 1,
-        "cell": {"w": CELL_W, "h": CELL_H, "font": "Uni2-TerminusBold16"},
+        "cell": {"w": CELL_W, "h": CELL_H, "font": "FullGreek-TerminusBold16"},
         "grid": {"cols": COLS, "rows": ROWS, "origin_px": list(ORIGIN_PX)},
         "palette": {k: list(v) for k, v in PALETTE.items()},
         "default_fg": "g",
