@@ -1,0 +1,33 @@
+{
+  "pages": [
+    {
+      "title": "Lab",
+      "items": [
+        {"name": "nas", "value": "up 3d", "state": "ok"},
+        {"name": "proxmox", "value": "cpu 12%", "state": "ok"},
+        {"name": "jellyfin", "value": "2 streams", "state": "busy"},
+        {"name": "backup", "value": "late 26h", "state": "warn"},
+        {"name": "gitea", "value": "down", "state": "err"}
+      ]
+    },
+    {
+      "title": "Agents",
+      "items": [
+        {"name": "builder", "value": "working", "state": "busy"},
+        {"name": "reviewer", "value": "working", "state": "busy"},
+        {"name": "planner", "value": "idle", "state": "ok"},
+        {"name": "designer", "value": "offline", "state": "off"}
+      ]
+    },
+    {
+      "title": "Printer",
+      "items": [
+        {"name": "state", "value": "printing", "state": "busy"},
+        {"name": "benchy.gcode", "value": "42%", "state": "busy", "progress": 0.42},
+        {"name": "nozzle", "value": "210/210 C", "state": "ok"},
+        {"name": "bed", "value": "60/60 C", "state": "ok"},
+        {"name": "eta", "value": "1h 12m"}
+      ]
+    }
+  ]
+}
