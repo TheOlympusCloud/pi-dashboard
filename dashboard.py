@@ -5,8 +5,8 @@ Standard library only. Draws into a back buffer and copies just the changed
 bands into the mmapped framebuffer; fbtft's deferred I/O then sends only those
 lines over SPI. Between updates the process sleeps in select().
 
-The Agents page is a character-cell scene (assets/agents): only the cells that
-change are repainted, at most once per TICK, and only while that page is shown.
+The Agents page is a character-cell scene (assets/agents): only rows with
+changed cells are repainted, at most once per TICK, and only while it is shown.
 """
 
 import functools
@@ -416,6 +416,8 @@ class Art:
                 if not names or any(n not in frames for n in names):
                     raise ValueError(f"{a['name']}: state {state!r} has missing frames")
                 states[state] = (names, int(m["frame_ms"].get(state, 0)))
+                if states[state][1] < 0:
+                    raise ValueError(f"frame_ms for {state!r} is negative")
             col, row = a["slot"]["col"], a["slot"]["row"]
             marker, task = (
                 (a["marker"]["col"], a["marker"]["row"]),
@@ -426,7 +428,8 @@ class Art:
                 and 0 <= row <= rows - sh
                 and 0 <= marker[0] < cols
                 and 0 <= marker[1] < rows
-                and 0 <= task[0] <= cols - task[2]
+                and 1 <= task[2] <= cols - task[0]
+                and 0 <= task[0]
                 and 0 <= task[1] < rows
             ):
                 raise ValueError(f"{a['name']}: sprite, marker or task is off the grid")
@@ -470,9 +473,9 @@ class Panel:
     """The Agents page: Art as a grid of character cells.
 
     Each element (ambient spot, sprite, marker, task line) has a timeline of frames, and a queue orders the
-    elements by when their next frame is due. A draw handles only the due elements and repaints only the cells
-    that differ from the screen. Time is quantised to TICK_MS, so changes that fall in one tick share one flush;
-    wake says when the next change is due.
+    elements by when their next frame is due. A draw handles only the due elements, finds the cells that differ
+    from the screen, and repaints each touched row from its first to its last changed cell. Time is quantised to
+    TICK_MS, so changes that fall in one tick share one flush; wake says when the next change is due.
     """
 
     def __init__(self, screen, font, art):
@@ -489,13 +492,13 @@ class Panel:
         self.pending = {}
         if not self.cells:
             self._put((c, r, cell) for r, line in enumerate(self.art.background) for c, cell in enumerate(line))
-        if agents != self.agents:
-            self.agents, self.timeline = agents, self._timeline(agents)
-            self.queue = [(0, i) for i in range(len(self.timeline))]  # (due ms, element index), a heap
+        if agents != self.agents:  # timelines restart, so a new task title starts on its first page
+            self.agents, self.timeline, self.epoch = agents, self._timeline(agents), ms
+            self.queue = [(ms, i) for i in range(len(self.timeline))]  # (due ms, element index), a heap
         while self.queue and self.queue[0][0] <= ms:
             i = heapq.heappop(self.queue)[1]
             name, frames, cycle = self.timeline[i]
-            pos, k = ms % cycle if cycle else 0, 0
+            pos, k = (ms - self.epoch) % cycle if cycle else 0, 0
             while k + 1 < len(frames) and frames[k + 1][0] <= pos:
                 k += 1
             _, key, cells, args = frames[k]

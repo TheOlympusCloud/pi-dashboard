@@ -383,6 +383,8 @@ class ArtTest(unittest.TestCase):
             "grid does not fill the panel": {"manifest": {"grid": {"cols": 59, "rows": 15, "origin_px": [0, 24]}}},
             "sprite off the grid": {"manifest": {"agents": [{**slot, "slot": {"col": 59, "row": 0}}]}},
             "task off the grid": {"manifest": {"agents": [{**slot, "task": {"col": 50, "row": 2, "width": 12}}]}},
+            "task width 0": {"manifest": {"agents": [{**slot, "task": {"col": 0, "row": 2, "width": 0}}]}},
+            "negative frame time": {"manifest": {"frame_ms": {"idle": 0, "working": -1, "blocked": 0}}},
         }
         for why, change in cases.items():
             with self.subTest(why), tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
@@ -471,6 +473,14 @@ class PanelTest(unittest.TestCase):
         self.panel.draw((), 0)  # no data yet: must not look like everyone idle
         self.assertEqual(self.cell(0, 0)[0], "x")
         self.assertEqual(self.cell(2, 0)[0], "!")
+
+    def test_new_title_starts_on_its_first_page_for_a_full_page_time(self):
+        self.panel.draw((("Hermes", "idle", "", ""),), 0)
+        self.panel.draw(self.WORKING, 3.5)
+        self.panel.draw(self.WORKING, 4.0)
+        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 hello")
+        self.panel.draw(self.WORKING, 3.5 + d.PAGE_S)
+        self.assertEqual("".join(self.cell(c, 2)[0] for c in range(9)), "X-1 world")
 
     def test_wake_is_the_next_change_rounded_up_to_the_tick(self):
         idle = (("Hermes", "idle", "", ""),)

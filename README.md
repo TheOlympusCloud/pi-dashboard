@@ -97,7 +97,7 @@ Install it as the user that will run it, without root:
    ```
 
 3. On the server, fill in `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` in `~/pi-dashboard/aggregator.env`.
-4. Create a personal access token (`mul_...`) in Multica, then store it on the server. The token is typed at a hidden prompt, so it never reaches the shell history or the process list:
+4. Create a personal access token (`mul_...`) in Multica, then store it on the server, in bash. The token is typed at a hidden prompt, so it never reaches the shell history or the process list:
 
    ```sh
    install -d -m 700 ~/.config/pi-dashboard
