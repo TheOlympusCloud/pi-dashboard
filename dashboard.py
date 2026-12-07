@@ -29,7 +29,7 @@ SMALL_FONT, BIG_FONT = (
     f"/usr/share/consolefonts/{n}.psf.gz" for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12")
 )
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "agents")
-TICK_MS = 500  # frame budget: the Agents page redraws at most twice a second
+TICK_MS = 100  # frame budget: fbtft shows at most ~10 Agents loop frames a second (measured), so never draw faster
 MAX_AGENTS, MAX_TITLE = 32, 200
 # Adafruit's X11 matrix for the 3.5" resistive PiTFT at rotate=90: raw y -> x, raw x -> inverted y.
 TOUCH_CAL = "108,3850,3968,217,1"

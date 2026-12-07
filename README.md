@@ -22,7 +22,7 @@ A page with `agents` (see the contract) is drawn as the scene in `assets/agents`
 - **Names** are bright while the agent works, dim while it is idle and inverted while it is blocked. Agents without a name in the art still count for the scene and the task line.
 - **Task line:** `NAME  ISSUE title`, cut to 60 characters with a `~`. It cycles through the agents that have a task, one every 4 s, and starts again from the first when the feed changes. Normally only working agents have a task; while the aggregator is stale every agent shows its "no update from Multica".
 - **Only the lines that changed are redrawn.** The client keeps the scene as screen lines and repaints the band from the first to the last line that differs: the whole scene on a state change, about 185 lines of the moving part on each loop frame. fbtft sends one range of lines per update anyway. The text under the scene is repainted when a name's colour or the task changes. Between changes the process sleeps until the next frame or task is due. Nothing animates while another page is shown or while nobody works.
-- **Frame time:** one loop frame every 500 ms (`loop.frame_ms` in the manifest). Frame and task times under `TICK_MS` (500 ms) are rejected.
+- **Frame time:** one loop frame every 150 ms, about 6.7 a second (`loop.frame_ms` in the manifest). The panel cannot show more than about 10 loop frames a second: fbtft waits 40 ms before it sends, and a frame takes about 45 ms over SPI. Frame and task times under `TICK_MS` (100 ms) are rejected.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and the status bar turns red (`offline 3m`). Taps keep working.
@@ -146,6 +146,16 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 |---|---|---|---|
 | Agents page, every agent idle (still scene) | 0.06 % | 0.22 % | 15.2 MB |
 | Agents page, 4 working (loop at 500 ms a frame, task line cycling) | 2.0 % | 3.5 % | 15.2 MB |
+
+The working loop at other frame times (60 s windows, same feed). "Shown" is what reached the panel, from the SPI byte count:
+
+| Frame time | Drawn | Shown | Process CPU | All tasks |
+|---|---|---|---|---|
+| 250 ms | 4 /s | 4 /s | 3.3 % | 6.4 % |
+| 200 ms | 5 /s | 5 /s | 3.8 % | 7.6 % |
+| 150 ms (default) | 6.7 /s | 6.7 /s | 4.9 % | 9.6 % |
+| 100 ms | 10 /s | 10 /s | 7.7 % | 14.8 % |
+| 67 ms | 15 /s | 10 /s | 10.2 % | 17.3 % |
 
 A loop frame costs about 10 ms of CPU in the process and flushes about 185 lines. The scene's screen lines take about 3.5 MB, so RSS is about 15 MB on every page since the halftone scene.
 
