@@ -1,0 +1,13 @@
+[Unit]
+Description=PiTFT dashboard
+Documentation=https://github.com/TheOlympusCloud/pi-dashboard
+
+[Service]
+# -I -S: standard library only, no site-packages (saves ~0.3 MB RSS and startup time on the B+)
+ExecStart=/usr/bin/python3 -I -S %h/pi-dashboard/dashboard.py
+EnvironmentFile=-%h/pi-dashboard/dashboard.env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
