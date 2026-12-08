@@ -49,6 +49,29 @@ class ParseTest(unittest.TestCase):
             with self.assertRaises(REJECTED, msg=bad):
                 d.normalise({"pages": [{"title": "Lab", "proxmox": bad}]})
 
+    def test_values_the_screens_cannot_draw_are_cleaned_so_every_screen_draws(self):
+        screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
+        page = lp.LabPage(screen, *fonts())
+        for change in (
+            lambda p: p["net"][0]["guests"][0].update(type="lxc"),
+            lambda p: p["net"][0]["guests"][0].pop("type"),
+            lambda p: p["net"][0]["guests"][0].update(id=1e308),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 1e308, "high": 80, "crit": 100}),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 50, "high": 1e308}),
+        ):
+            raw = served()
+            change(raw)
+            lab = lp.parse(raw)
+            for top in range(len(lab.screens)):
+                page.reset()
+                page.top = top
+                page.draw(lab, 0.5)  # raises before the fix
+        guest = lp.parse(raw).page["net"][0]["guests"][0]
+        self.assertEqual((guest["type"], type(guest["id"])), ("ct", int))
+        self.assertEqual(
+            lp.parse({"state": "ok", "guests": [{"type": "lxc", "id": 100.0}]}).page["guests"][0]["id"], 100
+        )
+
 
 def canvas():
     screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))

@@ -832,10 +832,13 @@ def state(c, name):
 
 Lab = collections.namedtuple("Lab", "state page screens")  # screens: (name, argument) for each screen, in order
 MAX_ITEMS = 64
+NUM_MAX = 1e12  # above any real rate (B/s), size (B) or temperature the feed carries
 
 
 def _num(v, default=0):
-    return v if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else default
+    """A finite number, bounded so the screens' arithmetic on it stays finite, else default."""
+    ok = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    return max(-NUM_MAX, min(NUM_MAX, v)) if ok else default
 
 
 def _str(v, n=200):  # the feed bounds its texts too; the design cuts them to fit
@@ -843,24 +846,27 @@ def _str(v, n=200):  # the feed bounds its texts too; the design cuts them to fi
 
 
 def _items(raw, key, fields):
-    """raw[key] as a list of dicts holding just fields: {name: (kind, default)}, kind str, num or bool. A missing
-    number takes the default; a default of None leaves the key out, so the design draws it as unknown."""
+    """raw[key] as a list of dicts holding just fields: {name: (kind, default)}, kind str, int, float, bool or a
+    tuple of the values allowed (anything else is the default). A missing number takes the default; a default of
+    None leaves the key out, so the design draws it as unknown."""
     out = []
     for item in list(raw.get(key) or ())[:MAX_ITEMS]:
         one = {}
         for name, (kind, default) in fields.items():
             v = item.get(name)  # an entry that is not an object raises: normalise rejects the document
-            if kind is str:
+            if isinstance(kind, tuple):
+                one[name] = v if v in kind else default
+            elif kind is str:
                 one[name] = _str(v)
             elif kind is bool:
                 one[name] = v is True
             elif _num(v, None) is not None or default is not None:
-                one[name] = _num(v, default)
+                one[name] = int(_num(v, default)) if kind is int else _num(v, default)
         out.append(one)
     return out
 
 
-GUEST = {"id": (int, 0), "name": (str, ""), "type": (str, "vm"), "rx": (int, 0), "tx": (int, 0)}
+GUEST = {"id": (int, 0), "name": (str, ""), "type": (("vm", "ct"), "vm"), "rx": (int, 0), "tx": (int, 0)}
 
 
 def clean(raw):
