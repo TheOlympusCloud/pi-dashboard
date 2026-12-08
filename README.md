@@ -243,8 +243,10 @@ With the Printer page and its camera in colour (a separate dashboard and aggrega
 |---|---|---|---|---|---|
 | every 1 s | 1 /s | 2.1 % | 11.8 % | 20.6 % | 195 /s |
 | every 0.5 s (the default) | 2 /s | 3.5 % | 23.3 % | 36.2 % | 377 /s |
+| every 0.33 s | 3 /s | 4.9 % | 34.5 % | 48.7 % | 543 /s |
+| every 0.25 s | 3.9 /s | 6.6 % | 44.8 % | 61.5 % | 702 /s |
 
-A frame costs the aggregator about 110 ms of CPU: the snapshot over HTTP about 19 ms and its conversion 92 ms (decoding the JPEG in colour at half size, scaling, packing into RGB565; bilinear scaling would add 20 ms for no visible difference). The dashboard only copies the lines that changed. The earlier halftone frames cost about a third less (26.6 % of the Pi at 2 a second), at the price of the colours. While the Printer page is not shown, the camera costs nothing. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
+A frame costs the aggregator about 110 ms of CPU: the snapshot over HTTP about 19 ms and its conversion 92 ms (decoding the JPEG in colour at half size, scaling, packing into RGB565; bilinear scaling would add 20 ms for no visible difference). The dashboard only copies the lines that changed. So the B+ tops out near 4 frames a second, held back by decoding the JPEG (45 ms) and packing the colours (40 ms); the camera itself sends about 7.5 a second. The earlier halftone frames cost about a third less (26.6 % of the Pi at 2 a second), at the price of the colours. While the Printer page is not shown, the camera costs nothing. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
 
 The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 
