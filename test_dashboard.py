@@ -79,6 +79,16 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(fb[:8], b"\x11" * 8)
         self.assertEqual(fb[16:], b"\x11" * 8)
 
+    def test_a_flipped_screen_flushes_its_lines_turned_half_a_turn(self):
+        fb = bytearray(b"\x11" * (3 * 3 * 2))
+        s = d.Screen(3, 3, fb, flip=True)
+        red = d.rgb565(255, 0, 0)  # two different bytes: a pixel must keep their order
+        s.lines(0, [red + BG + BG, BG * 3, BG + FG + BG])
+        s.flush(0, 1)  # line 0 is the panel's bottom line, right to left
+        self.assertEqual((fb[12:], fb[:12]), (BG * 2 + red, b"\x11" * 12))
+        s.flush(0, 3)
+        self.assertEqual(fb, BG + FG + BG + BG * 3 + BG * 2 + red)
+
     def test_lines_set_whole_lines(self):
         s = d.Screen(2, 3, bytearray(2 * 3 * 2))
         s.lines(1, [FG + BG, BG + FG])
@@ -191,6 +201,10 @@ class TouchTest(unittest.TestCase):
     def test_press_is_clamped_to_screen(self):
         touch = d.Touch((100, 200, 100, 200, 0), 100, 50)
         self.assertEqual(self.press(touch, [(0, 4095)]), [((0, 49), (0, 49))])
+
+    def test_a_flipped_panel_maps_touches_half_a_turn(self):
+        touch = d.Touch((0, 100, 0, 100, 0), 100, 50, flip=True)
+        self.assertEqual(self.press(touch, [(10, 20)]), [((89, 39), (89, 39))])
 
     def test_release_without_samples_is_ignored(self):
         touch = d.Touch((0, 100, 0, 100, 0), 100, 100)

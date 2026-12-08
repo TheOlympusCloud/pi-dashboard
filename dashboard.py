@@ -14,6 +14,7 @@ while that page is shown; the Spools page, the spools Spoolman holds; the Lab pa
 page of several screens.
 """
 
+import array
 import json
 import math
 import mmap
@@ -107,10 +108,11 @@ class Font:
 
 
 class Screen:
-    """Back buffer in the framebuffer's layout; flush() copies whole lines into the framebuffer."""
+    """Back buffer in the framebuffer's layout; flush() copies whole lines into the framebuffer, turned half a turn
+    when flip is set (a panel mounted upside down)."""
 
-    def __init__(self, w, h, fb):
-        self.w, self.h, self.fb = w, h, fb
+    def __init__(self, w, h, fb, flip=False):
+        self.w, self.h, self.fb, self.flip = w, h, fb, flip
         self.buf = bytearray(w * h * 2)
         self.view = memoryview(self.buf)
 
@@ -135,7 +137,13 @@ class Screen:
 
     def flush(self, y0, y1):
         a, b = y0 * self.w * 2, y1 * self.w * 2
-        self.fb[a:b] = self.view[a:b]
+        if self.flip:  # its bytes reversed are the band turned half a turn, each pixel's two bytes swapped
+            band = array.array("H", self.view[a:b].tobytes()[::-1])
+            band.byteswap()  # twice as fast on the B+ as reversing the pixels: 9 ms for 185 lines
+            end = len(self.buf)
+            self.fb[end - b : end - a] = band
+        else:
+            self.fb[a:b] = self.view[a:b]
 
 
 def parse_http(raw):
@@ -231,8 +239,8 @@ def normalise(doc):
 class Touch:
     """Turns evdev events from the resistive panel into presses: (start, end) at screen coordinates."""
 
-    def __init__(self, cal, w, h):
-        self.cal, self.w, self.h = cal, w, h
+    def __init__(self, cal, w, h, flip=False):
+        self.cal, self.w, self.h, self.flip = cal, w, h, flip
         self.rx = self.ry = 0  # evdev only reports axes that changed, so keep the last values
         self.samples = None  # list while pressed
         self.raw = None
@@ -265,7 +273,8 @@ class Touch:
             rx, ry = ry, rx
         x = (rx - x0) * self.w // (x1 - x0)
         y = (ry - y0) * self.h // (y1 - y0)
-        return min(max(x, 0), self.w - 1), min(max(y, 0), self.h - 1)
+        x, y = min(max(x, 0), self.w - 1), min(max(y, 0), self.h - 1)
+        return (self.w - 1 - x, self.h - 1 - y) if self.flip else (x, y)
 
 
 def _median(points):
@@ -441,6 +450,7 @@ def main():
     poll = float(os.environ.get("DASH_POLL", "10"))
     camera_every = float(os.environ.get("DASH_CAMERA", "0.5"))
     cal = tuple(int(v) for v in os.environ.get("DASH_TOUCH_CAL", TOUCH_CAL).split(","))
+    flip = os.environ.get("DASH_ROTATE", "0") == "180"
 
     fb_dev = find_dev("/sys/class/graphics", "fb", "name", FB_NAME, "/dev")
     sys_fb = "/sys/class/graphics/" + os.path.basename(fb_dev)
@@ -452,7 +462,7 @@ def main():
         find_dev("/sys/class/input", "event", "device/name", TOUCH_NAME, "/dev/input"), os.O_RDONLY | os.O_NONBLOCK
     )
     small, big, tiny = (Font(zlib.decompress(_read(f), 31)) for f in (SMALL_FONT, BIG_FONT, TINY_FONT))
-    screen = Screen(W, H, fb)
+    screen = Screen(W, H, fb, flip)
     try:
         panel = agents_scene.Scene(screen, agents_scene.SceneArt(ART, small, tiny))
     except Exception as e:  # noqa: BLE001 - the Agents page then shows the agents as rows
@@ -462,7 +472,7 @@ def main():
     fonts = (screen, big, small, tiny)
     pages = (printer_page.PrinterPage(*fonts), printer_page.SpoolsPage(*fonts), lab_page.LabPage(*fonts))
     dash = Dashboard(screen, big, panel, *pages)
-    touch = Touch(cal, W, H)
+    touch = Touch(cal, W, H, flip)
     next_poll, next_camera, was_ok = 0.0, 0.0, None
     while True:
         now = time.monotonic()

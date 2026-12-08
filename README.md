@@ -150,6 +150,7 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 | `DASH_URL` | `http://127.0.0.1:8080/dashboard.json` | `http://` or `file://` |
 | `DASH_POLL` | `10` | seconds between polls |
 | `DASH_CAMERA` | `0.5` | seconds between camera frames while the Printer page is shown |
+| `DASH_ROTATE` | `0` | `180` for a panel mounted upside down: the picture and the touches are turned half a turn in software, with no change to the Pi's boot config. It costs the B+ about 9 ms per 185 lines drawn, about 5% more CPU while the Lab network or the camera moves. The calibration stays the one for the panel's own orientation. |
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
 To re-calibrate, tap the four corners of the screen and read the `raw=` values from the log (for a tap, start and end are about the same point).
