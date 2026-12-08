@@ -239,6 +239,14 @@ class SceneTest(unittest.TestCase):
         o = (y * sc.W + x) * 2
         return bytes(self.screen.buf[o : o + 2])
 
+    def test_a_line_is_coloured_ink_paper_and_gold_also_within_one_byte(self):
+        gold, ink, paper = sc._rgb565(*sc.GOLD), sc._rgb565(255, 255, 255), sc._rgb565(0, 0, 0)
+        v = 0xFFAA << (sc.W - 16) | 0xF0AA << (
+            2 * sc.W - 16
+        )  # ink: 8 px, then every other; gold: 4 of those 8, the rest
+        self.assertEqual(self.scene.line_rgb(v, 0, 2), gold * 4 + ink * 4 + (gold + paper) * 4)
+        self.assertEqual(self.scene.line_rgb(0xFF << (sc.W - 8), 0, 1), ink * 8)
+
     def test_the_halo_and_the_plates_of_working_agents_are_gold(self):
         gold, ink = sc._rgb565(*sc.GOLD), sc._rgb565(*self.art.colors["ink"])
         self.run_to(feed(Iris="working"), 20)

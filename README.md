@@ -201,6 +201,8 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 | Agents page, 1 blocked, the rest idle | 3.2 % | 4.0 % | 164 /s | 12.7 MB |
 | Agents page, every agent idle | 1.6 % | 2.4 % | 145 /s | 11.4 MB |
 
+The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
+
 With the Printer page and its camera (a separate dashboard and aggregator on the B+, 60 s windows, the printer printing; CPU from `/proc/<pid>/stat`, so every thread counts; "whole Pi" from `/proc/stat`, so it includes the kernel sending the lines over SPI and the running aggregator's polls):
 
 | Camera (`DASH_CAMERA`) | Frames shown | Dashboard CPU | Aggregator CPU | Whole Pi busy | Lines sent |

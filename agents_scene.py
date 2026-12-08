@@ -384,7 +384,9 @@ class Scene:
         self.shown, self.wake, self.np_cache = None, None, {}
         ink, paper = (_rgb565(*art_.colors[k]) for k in ("ink", "paper"))
         self.lut = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
-        self.gold = _rgb565(*GOLD)
+        self.gold, self.colors = (gold := _rgb565(*GOLD)), (paper, ink)
+        self.glut = [b"".join(gold if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
+        self.mixed = {}  # (ink byte, gold byte) -> 8 pixels, for the few bytes that are part gold, part ink
         self.plates, self.plate_font = {}, art_.small
 
     # --- driving -------------------------------------------------------------------------------------------------
@@ -444,12 +446,19 @@ class Scene:
 
     def line_rgb(self, v, b0=0, b1=W // 8):
         """RGB565 of a canvas line, from its byte b0 to b1 (pixel b0 * 8 to b1 * 8): ink, paper, and gold."""
-        out = b"".join(map(self.lut.__getitem__, (v & FULL).to_bytes(W // 8, "big")[b0:b1]))
-        if v >> W:  # gold comes in a few runs (the halo's ring, a plate): paint them over the ink
-            out = bytearray(out)
-            for run in re.finditer("1+", format(v >> W, f"0{W}b")[b0 * 8 : b1 * 8]):
-                a, b = run.span()
-                out[a * 2 : b * 2] = self.gold * (b - a)
+        ink = (v & FULL).to_bytes(W // 8, "big")[b0:b1]
+        if not v >> W:
+            return b"".join(map(self.lut.__getitem__, ink))
+        # byte by byte: a gold layer's bytes are all gold (the halo is dotted: runs of gold would be 1 or 2 px)
+        lut, glut = self.lut, self.glut
+        gold = (v >> W).to_bytes(W // 8, "big")[b0:b1]
+        return b"".join([lut[i] if not g else glut[i] if g == i else self._mixed(i, g) for i, g in zip(ink, gold)])
+
+    def _mixed(self, i, g):
+        out = self.mixed.get((i, g))
+        if out is None:
+            px = [self.gold if g >> k & 1 else self.colors[i >> k & 1] for k in range(7, -1, -1)]
+            out = self.mixed[i, g] = b"".join(px)
         return out
 
     # --- the feed --------------------------------------------------------------------------------------------------
