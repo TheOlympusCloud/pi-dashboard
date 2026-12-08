@@ -48,6 +48,7 @@ RUNS_PAGE = runs_page(os.environ.get("AGG_RUNS_PAGE"))
 RUNS_PAGES = max(1, 1000 // RUNS_PAGE)  # a day of up to 1000 runs per agent is counted
 MAX_BODY = 4 << 20  # bytes of one HTTP response
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
+PRINTER_STALE_POLLS = 2  # failed printer polls in a row after which the printer is served as offline
 PUBLISH = threading.Lock()  # the Multica and printer polls both rebuild the served document
 
 # Moonraker's query: only the objects and fields the Printer page shows
@@ -362,21 +363,28 @@ def snapshot_url(get, url):
 def printer_refresh(feed, static, get, url, camera):
     """One printer poll: rebuilds the Printer page and returns the error, if any.
 
-    An unreachable printer is served as offline and nothing else, so old values never look live. The camera's
-    snapshot URL is looked up again once the printer is back.
+    A single failed poll keeps the page (one read in ten can time out); from the PRINTER_STALE_POLLS-th in a row
+    the printer is served as offline and nothing else, so old values never look live for long. The camera's
+    snapshot URL is looked up again once the printer is back; a failed lookup only leaves the page without it.
     """
     try:
-        page = printer_page(get)
-        if camera is not None:
-            camera.url = camera.url or snapshot_url(get, url)
-            if camera.url:
-                page["camera"] = "camera.pgm"
-        error = None
+        page, error = printer_page(get), None
     except Exception as e:  # noqa: BLE001 - any failure means the printer is out of reach
-        page, error = {"state": "offline"}, e
+        page, error = None, e
+    feed["printer_failures"] = 0 if page else feed.get("printer_failures", 0) + 1
+    if page and camera is not None:
+        try:
+            camera.url = camera.url or snapshot_url(get, url)
+        except Exception:  # noqa: BLE001 - looked up again next poll
+            camera.url = None
+        if camera.url:
+            page["camera"] = "camera.pgm"
+    elif not page and ("printer" not in feed or feed["printer_failures"] >= PRINTER_STALE_POLLS):
+        page = {"state": "offline"}
         if camera is not None:
             camera.url = None
-    feed["printer"] = {"title": "Printer", "printer": page}
+    if page:
+        feed["printer"] = {"title": "Printer", "printer": page}
     publish(feed, static)
     return error
 

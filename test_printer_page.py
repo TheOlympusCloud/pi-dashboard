@@ -141,6 +141,13 @@ class PageTest(unittest.TestCase):
         self.page.draw(pp.Printer("offline"), None, 1)
         self.assertEqual(px(self.screen, x, y), INK)  # not gold: nothing is going on
 
+    def test_a_long_material_name_stays_in_its_lane(self):
+        lanes = (pp.Lane("Flexible (TPU)", (255, 255, 255), 900, "95A White", "Ready", False),)
+        self.page.draw(self.printing._replace(lanes=lanes), None, 0)
+        _, cy = pp.spool_centre(0)
+        edge = {px(self.screen, x, y) for x in range(pp.LANE_W - 4, pp.LANE_W) for y in range(cy - 12, cy + 12)}
+        self.assertEqual(edge, {PAPER})
+
     def test_a_spool_shows_its_filament_colour(self):
         self.page.draw(self.printing, None, 0)
         cx, cy = pp.spool_centre(1)

@@ -309,9 +309,9 @@ class PrinterPage(_Page):
             cx, cy = spool_centre(i)
             self._spool(cx, cy, lane.color, lane.material)
             tx = cx + SPOOL_R + 6
-            material = lane.material or "empty"
-            f = self.big if len(material) * self.big.w <= x0 + LANE_W - 4 - tx else self.small
-            s.text(tx, cy - f.h // 2, material, f, ink, paper)
+            material, room = lane.material or "empty", x0 + LANE_W - 4 - tx
+            f = self.big if len(material) * self.big.w <= room else self.small
+            s.text(tx, cy - f.h // 2, material[: room // f.w], f, ink, paper)
             if lane.grams is not None:
                 s.text(x0 + 8, LANES_Y + 48, f"{lane.grams} g", self.small, ink, paper)
             s.text(x0 + 8, LANES_Y + 68, lane.name[: (LANE_W - 12) // t.w], t, ink, paper)

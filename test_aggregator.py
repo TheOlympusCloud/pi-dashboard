@@ -359,6 +359,8 @@ class FakeMoonraker:
     def __call__(self, path):
         self.paths.append(path)
         if path == "/server/webcams/list":
+            if isinstance(self.webcams, Exception):
+                raise self.webcams
             return self.webcams
         route, _, query = path.partition("?")
         assert route == "/printer/objects/query", path
@@ -461,6 +463,28 @@ class PrinterRefreshTest(unittest.TestCase):
         offline = {"title": "Printer", "printer": {"state": "offline"}}
         self.assertEqual(json.loads(feed["body"])["pages"], [{"title": "Agents", "agents": []}, offline])
         self.assertIsNone(camera.url)  # looked up again once the printer is back
+
+    def test_one_failed_poll_keeps_the_page_and_the_next_serves_offline(self):
+        def broken(path):
+            raise OSError("connect timeout")
+
+        feed, camera = {}, a.Camera()
+        a.printer_refresh(feed, [], FakeMoonraker(), "http://printer", camera)
+        live = json.loads(feed["body"])["pages"][1]
+        self.assertIsInstance(a.printer_refresh(feed, [], broken, "http://printer", camera), OSError)
+        self.assertEqual(json.loads(feed["body"])["pages"][1], live)  # a blip: the page stands
+        a.printer_refresh(feed, [], broken, "http://printer", camera)
+        self.assertEqual(json.loads(feed["body"])["pages"][1]["printer"], {"state": "offline"})
+        self.assertIsNone(camera.url)
+        a.printer_refresh(feed, [], FakeMoonraker(), "http://printer", camera)
+        a.printer_refresh(feed, [], broken, "http://printer", camera)
+        self.assertEqual(json.loads(feed["body"])["pages"][1], live)  # the count starts over
+
+    def test_a_failed_webcam_lookup_keeps_the_page_without_a_camera(self):
+        feed, camera = {}, a.Camera()
+        self.assertIsNone(a.printer_refresh(feed, [], FakeMoonraker(OSError("timeout")), "http://printer", camera))
+        printer = json.loads(feed["body"])["pages"][1]["printer"]
+        self.assertEqual((printer["state"], "camera" in printer, camera.url), ("printing", False, None))
 
     def test_the_live_printer_page_replaces_the_static_one_and_names_the_camera(self):
         feed, camera = {}, a.Camera()
