@@ -41,15 +41,6 @@
       "h": 82
     }
   },
-  "agents": [
-    "Atlas",
-    "Daedalus",
-    "Iris",
-    "Argus",
-    "Talos",
-    "Ariadne",
-    "Janus"
-  ],
   "scene": {
     "x": 0,
     "y": 0,

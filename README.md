@@ -55,9 +55,12 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
 | `pages[].items[].progress` | no | 0–1; draws a bar under the row |
 | `pages[].agents[]` | instead of `items` | makes the page the Agents scene (32 agents at most) |
-| `pages[].agents[].name` | no | matched to the art by name, ignoring case |
+| `pages[].agents[].name` | no | the nameplate's text; the plates follow the feed's agents and order (16 at most) |
 | `pages[].agents[].status` | no | Multica status: `working`, `idle`, anything else counts as blocked |
 | `pages[].agents[].issue`, `.title` | no | the running issue's identifier and title (200 characters at most) |
+| `pages[].agents[].since` | no | Unix time the running issue started |
+| `pages[].agents[].done`, `.failed`, `.queued` | no | runs finished and failed since midnight, runs waiting |
+| `pages[].agents[].last`, `.last_title`, `.last_at` | no | the last issue the agent finished, and when (Unix time) |
 
 ```json
 {"title": "Agents", "agents": [{"name": "Iris", "status": "working", "issue": "OLYMPUS-1", "title": "Enclosure"}, {"name": "Talos", "status": "idle"}]}

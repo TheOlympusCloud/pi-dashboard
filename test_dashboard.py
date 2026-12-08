@@ -345,11 +345,19 @@ class AgentsContractTest(unittest.TestCase):
         }
         ((_, items, agents),) = d.normalise(doc)
         self.assertEqual(len(agents), d.MAX_AGENTS)
-        self.assertEqual(agents[0], ("Iris", "working", "X-2", "t" * d.MAX_TITLE))
-        self.assertEqual(agents[1], ("7", "idle", "", ""))
+        self.assertEqual(agents[0][:4], ("Iris", "working", "X-2", "t" * d.MAX_TITLE))
+        self.assertEqual(agents[1][:4], ("7", "idle", "", ""))
         self.assertEqual(
             items[:3], (("Iris", "X-2", "busy", None), ("7", "idle", "ok", None), ("Argus", "offline", "err", None))
         )
+
+    def test_times_and_counts_are_whole_and_bounded(self):
+        raw = {"name": "Iris", "status": "idle", "since": "12", "done": 3.7, "failed": -2, "queued": "lots"}
+        raw |= {"last": "X-9" * 30, "last_title": "u" * 500, "last_at": 1e30}
+        ((_, _, (agent,)),) = d.normalise({"pages": [{"title": "Agents", "agents": [raw]}]})
+        self.assertEqual((agent.since, agent.done, agent.failed, agent.queued), (12, 3, 0, 0))
+        self.assertEqual((len(agent.last), len(agent.last_title), agent.last_at), (40, d.MAX_TITLE, d.MAX_COUNT))
+        self.assertEqual(agent.name, "Iris")
 
     def test_bad_agents_are_rejected(self):
         for bad in ({"title": "A", "agents": "x"}, {"title": "A", "agents": [1]}, {"title": "A", "agents": {"a": 1}}):

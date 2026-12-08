@@ -156,7 +156,9 @@ class ServerTest(unittest.TestCase):
         try:
             pages = d.normalise(json.loads(d.fetch(f"{url}/dashboard.json", 2)))
             self.assertEqual([p[0] for p in pages], ["Lab", "Agents"])
-            self.assertEqual(pages[1][2][0], ("Daedalus", "working", "OLYMPUS-2", ("Build it " * 40)[:200]))
+            daedalus = pages[1][2][0]
+            self.assertEqual(daedalus[:4], ("Daedalus", "working", "OLYMPUS-2", ("Build it " * 40)[:200]))
+            self.assertEqual(daedalus.since, MIDNIGHT + 11 * 3600 + 1800)
             with self.assertRaises(ValueError):
                 d.fetch(f"{url}/other", 2)  # 404
         finally:

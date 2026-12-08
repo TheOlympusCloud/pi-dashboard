@@ -31,7 +31,6 @@ def write_art(root, **manifest):
             "halo": {"file": "halo.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 3},
             "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
         },
-        "agents": NAMES,
     }
     m.update(manifest)
     (root / "manifest.json").write_text(json.dumps(m))
@@ -105,10 +104,19 @@ class CanvasTest(unittest.TestCase):
         self.assertEqual(len(self.c.lines), sc.H)
 
 
+class TextTest(unittest.TestCase):
+    def test_durations_read_at_a_glance(self):
+        self.assertEqual([sc.took(t) for t in (-5, 45, 720, 7500, 3 * 86400)], ["0s", "45s", "12m", "2h05", "3d"])
+        self.assertEqual(sc.num("OLYMPUS-442"), "442")
+
+    def test_characters_the_font_lacks_are_blank(self):
+        tiny = sc.Glyphs(d.Font(psf2([[0b111111] * 12, [0] * 12], 6, 12, {0: "x", 1: " "})))
+        self.assertEqual(tiny.line("x\U0001f4f1x"), tiny.line("x x"))
+
+
 class SceneArtTest(unittest.TestCase):
     def test_shipped_art_loads(self):
         art = sc.SceneArt(str(SHIPPED), *fonts())
-        self.assertEqual(art.agents, NAMES)
         self.assertTrue(all(len(p) == sc.H for p in art.plates.values()))
         self.assertEqual([len(art.frames[k][2]) for k in ("halo", "keys")], [12, 12])
 
@@ -317,6 +325,49 @@ class SceneTest(unittest.TestCase):
         self.assertNotIn("alarm", [k for k, _ in self.scene.events])
         self.run_to(feed(**blocked, Ariadne="error"), t + 40, t + 1.1)
         self.assertEqual(self.scene.mood, "blocked")
+
+    def test_nameplates_follow_the_feed(self):
+        self.scene.draw(feed(), 0)
+        self.assertEqual(list(self.scene.plates), NAMES)
+        self.assertIs(self.scene.plate_font, self.art.small)
+        more = feed() + tuple((n, "working", "X-3", "") for n in ("Mnemosyne", "Kairos", "Calliope"))
+        self.scene.draw(more, 1)
+        self.assertEqual(len(self.scene.plates), 10)
+        self.assertIs(self.scene.plate_font, self.art.tiny)  # ten names only fit in the small font
+        self.assertIn("np:Kairos", self.scene.canvas.layers)
+        many = tuple((f"Agent{k:02d}", "idle", "", "") for k in range(16))
+        self.scene.draw(many, 2)
+        rows = {y for _, _, y in self.scene.plates.values()}
+        self.assertEqual(len(rows), 2)  # sixteen take two rows
+        self.assertNotIn("np:Kairos", self.scene.canvas.layers)
+        self.assertTrue(all(x >= 0 and x + w <= sc.W for x, w, _ in self.scene.plates.values()))
+
+    def test_the_monitor_shows_real_work(self):
+        now = 1_800_000_000
+        scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: now)
+        agents = (
+            sc.Agent("Iris", "working", "OLY-7", "Case", since=now - 720, done=3, failed=1),
+            sc.Agent("Atlas", "working", "OLY-9", "Plan", since=now - 7500, done=1, queued=2),
+            sc.Agent("Argus", "idle", last="OLY-5", last_at=now - 600),
+        )
+        scene.draw(agents, 0)
+        shown = []
+        scene.screen = lambda lines=(), **_: shown.append(list(lines))
+        for name in ("act_board", "act_today", "act_longest", "act_queue"):
+            for _ in sc.animations()[name](scene):
+                pass
+        self.assertIn(["at work:", "ATLAS    2h05", "IRIS      12m"], shown)
+        self.assertIn(["today:", "done        4", "failed      1", "queued      2", "busy      2/3"], shown)
+        self.assertIn(["longest run:", "ATLAS", "OLY-9", "2h05"], shown)
+        self.assertIn(["waiting:", "ATLAS       2"], shown)
+
+    def test_the_log_starts_from_what_was_finished_and_grows_with_the_feed(self):
+        now = 1_800_000_000
+        scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: now)
+        scene.draw((sc.Agent("Iris", "idle", last="OLY-5", last_at=now - 60), sc.Agent("Atlas", "idle")), 0)
+        self.assertEqual(scene.log, [(now - 60, "Iris", "+", "OLY-5")])
+        scene.draw((sc.Agent("Iris", "working", "OLY-6", "x"), sc.Agent("Atlas", "error")), 1)
+        self.assertEqual(scene.log[1:], [(now, "Iris", ">", "OLY-6"), (now, "Atlas", "!", "")])
 
     def test_every_act_and_reaction_plays_to_the_end(self):
         self.scene.draw(feed(Iris="working"), 0)

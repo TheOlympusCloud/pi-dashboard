@@ -14,12 +14,14 @@ Standard library only; it runs on the Pi.
 """
 
 import bisect
+import collections
 import functools
 import heapq
 import itertools
 import json
 import random
 import re
+import time
 import weakref
 
 W, H = 480, 320
@@ -27,6 +29,14 @@ FULL = (1 << W) - 1
 TICK_MS = 100  # changes due within one tick share a flush: at most 10 draws a second, the panel's own limit
 MOODS = ("idle", "working", "blocked")
 MOOD = {"working": "working", "idle": "idle"}  # any other Multica status counts as blocked
+# One agent as the aggregator serves it (see the README's JSON contract); times are Unix seconds, 0 when unknown
+Agent = collections.namedtuple(
+    "Agent",
+    "name status issue title since done failed queued last last_title last_at",
+    defaults=("", "", "", 0, 0, 0, 0, "", "", 0),
+)
+MAX_PLATES = 16
+LOG_LEN = 30  # events the monitor's log keeps
 CHECKER = (int("10" * (W // 2), 2), int("01" * (W // 2), 2))  # 50 % dither, by line parity
 
 # Where things are on the 480x320 scene (the render fills lines 0-207, the desk below it is drawn by the plates)
@@ -115,9 +125,10 @@ class Glyphs:
         return r
 
     def line(self, text):
-        """Rows of one line of text, len(text) * w bits wide."""
+        """Rows of one line of text, len(text) * w bits wide; characters the font lacks are drawn as spaces."""
         out = [0] * self.h
         for ch in text:
+            ch = ch if ch in self.f.map else " "
             g = self.rows(ch)
             out = [(a << self.w) | b for a, b in zip(out, g)]
         return out
@@ -216,7 +227,6 @@ class SceneArt:
             if (w, h) != (spec["w"], fh * n) or not (0 <= spec["x"] <= W - w and 0 <= spec["y"] <= H - fh):
                 raise ValueError(f"{name} frames do not match the manifest or leave the screen")
             self.frames[name] = (spec["x"], spec["y"], [Sprite(w, rows[f * fh : (f + 1) * fh]) for f in range(n)])
-        self.agents = [str(a) for a in m["agents"]]
         self.small, self.tiny = Glyphs(small), Glyphs(tiny)
         if self.tiny.w * TEXT[2] > 84 or self.tiny.h * TEXT[3] > 62:
             raise ValueError("the tiny font does not fit the monitor")
@@ -224,24 +234,7 @@ class SceneArt:
 
 # --- the scene's words and pictures ------------------------------------------------------------------------------
 
-SNIPPETS = [
-    ["def ship(pr):", "  ok = test()", "  if ok:", "    merge(pr)", "  return ok"],
-    ["for a in team:", "  a.wake()", "  a.work()", "log('done')"],
-    ["fn main() {", " let x = 42;", " run(x)?;", "}"],
-    ["$ make build", "cc -O2 app.c", "ld app.o", "ok: 12 kB"],
-    ["SELECT name", "FROM agents", "WHERE busy;", "-- 3 rows"],
-    ["const go = () =>", " fetch(url)", " .then(ok)", " .catch(e);"],
-    ["while True:", "  t = poll()", "  draw(t)", "  sleep(.1)"],
-    ["#include <io>", "int main(){", " blink(13);", "}"],
-    ["git add -A", "git commit", "git push", "-> origin"],
-    ["x = [i*i for", "  i in r(9)]", "print(sum(x))", "> 204"],
-    ["if err != nil {", "  return err", "}", "ok()"],
-    ["@test", "def it_works():", "  assert 1+1==2", "  # yes"],
-    ["led.on()", "wait(500)", "led.off()", "repeat()"],
-    ["print('hi')", "> hi", "help(me)", "> try harder"],
-]
 TYPOS = "qwertyuiopasdfghjklzxcvbnm"
-LOG_LINES = ["GET /api 200", "POST /run 201", "tick 0.12s", "cache hit", "GET /agents 200", "worker up", "sync ok"]
 BIG = {
     "check": art(
         "                 ##",
@@ -352,8 +345,9 @@ class Scene:
     """The Agents page. draw(agents, now) repaints what changed and returns the flushed bands; wake is when the next
     change is due (monotonic seconds) or None; reset() makes the next draw paint everything."""
 
-    def __init__(self, screen, art_, seed=None):
+    def __init__(self, screen, art_, seed=None, clock=time.time):
         animations()  # the acts register themselves on import
+        self.clock, self.log, self.info, self.names, self.stuck_at = clock, [], {}, [], {}
         self.s, self.art = screen, art_
         self.rng = random.Random(seed)
         self.canvas = Canvas(art_.plates["idle"])
@@ -366,7 +360,7 @@ class Scene:
         self.shown, self.wake, self.np_cache = None, None, {}
         ink, paper = (_rgb565(*art_.colors[k]) for k in ("ink", "paper"))
         self.lut = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
-        self.plates = self._layout_plates()
+        self.plates, self.plate_font = {}, art_.small
 
     # --- driving -------------------------------------------------------------------------------------------------
 
@@ -425,21 +419,25 @@ class Scene:
     # --- the feed --------------------------------------------------------------------------------------------------
 
     def _feed(self, agents):
+        agents = tuple(a if isinstance(a, Agent) else Agent(*a) for a in agents)
         first = self.agents is None
         self.agents = agents
-        feed = {a[0].lower(): a for a in agents}
-        names = {n.lower() for n in self.art.agents}
-        offline = not feed or all(a[1] == "unknown" for a in agents)  # no data yet, or the aggregator is stale
-        old, self.status = self.status, {}
-        for name in self.art.agents:
-            a = feed.get(name.lower(), (name, "idle" if feed else "unknown", "", ""))
-            self.status[name] = (MOOD.get(a[1], "blocked"), a[2], a[3])
-        others = {MOOD.get(a[1], "blocked") for k, a in feed.items() if k not in names}
-        states = {s for s, _, _ in self.status.values()} | others
-        mood = next(m for m in ("working", "blocked", "idle") if m in states)
-        self.tasks = [(a[0], a[2], a[3]) for a in agents if MOOD.get(a[1]) == "working" and (a[2] or a[3])]
-        for name in self.art.agents:
+        offline = not agents or all(a.status == "unknown" for a in agents)  # no data yet, or the aggregator is stale
+        names = [a.name for a in agents][:MAX_PLATES]
+        if names != self.names:
+            self._layout_plates(names)
+        old, self.status, self.info = self.status, {}, {a.name: a for a in agents}
+        for a in agents:
+            self.status[a.name] = (MOOD.get(a.status, "blocked"), a.issue, a.title)
+        states = {st for st, _, _ in self.status.values()}
+        mood = next((m for m in ("working", "blocked", "idle") if m in states), "blocked")
+        self.tasks = [
+            (a.name, a.issue, a.title) for a in agents if MOOD.get(a.status) == "working" and (a.issue or a.title)
+        ]
+        for name in self.names:
             self._plate(name)
+        if not offline and not self.log:  # start the log from what the agents finished last
+            self.log = sorted((a.last_at, a.name, "+", a.last) for a in agents if a.last_at)[-LOG_LEN:]
         was_online, self.had_data = self.had_data, not offline
         goal, self.goal = self.goal, mood  # the mood once queued reactions have played
         if first:
@@ -459,7 +457,12 @@ class Scene:
                 was = old.get(name, ("idle", "", ""))
                 if state != was[0] or (state == "working" and issue != was[1]):
                     kind = {"working": "started", "blocked": "blocked"}.get(state)
-                    events.append((kind or ("unblocked" if was[0] == "blocked" else "finished"), name))
+                    kind = kind or ("unblocked" if was[0] == "blocked" else "finished")
+                    events.append((kind, name))
+                    mark = {"started": ">", "blocked": "!", "unblocked": "~", "finished": "+"}[kind]
+                    self.note(name, mark, issue if kind == "started" else was[1])
+                    if kind == "blocked":
+                        self.stuck_at[name] = self.clock()
             events = events[:3]  # a burst plays its first few, the plates show the rest
             if mood != goal:
                 kind = {"working": "wake", "idle": "sleep", "blocked": "alarm"}[mood]
@@ -537,28 +540,54 @@ class Scene:
         self.spin(0)
         self.look(lid=0.0, art_=None)
 
+    def note(self, name, mark, issue=""):
+        """Logs what an agent just did: > started, + finished, ! blocked, ~ free again."""
+        self.log = (self.log + [(self.clock(), name, mark, issue)])[-LOG_LEN:]
+
+    def working(self):
+        """The agents at work, longest running first."""
+        return sorted((a for a in self.agents or () if MOOD.get(a.status) == "working"), key=lambda a: a.since or 9e9)
+
+    def towards(self, name):
+        """The eye offset that looks at an agent's nameplate."""
+        x, w, _ = self.plates.get(name, (240, 0, PLATES_Y))
+        return max(-9, min(9, (x + w // 2 - 150) // 25)), 7
+
     def _expire(self, *names_and_ms):
         *names, ms = names_and_ms
         yield ms
         self.canvas.drop(*names)
 
-    def _layout_plates(self):
-        small, names = self.art.small, self.art.agents
-        widths = [len(n) * small.w + 12 for n in names]
-        gap = max(4, (W - sum(widths)) // (len(names) + 1))
-        x, out = (W - sum(widths) - gap * (len(names) - 1)) // 2, {}
-        for name, w in zip(names, widths):
-            out[name] = (x, w)
-            x += w + gap
-        return out
+    def _layout_plates(self, names):
+        """Places a nameplate per agent on the desk: in the big font if they fit in one row, else in the small one,
+        else in two rows of it."""
+        self.canvas.drop_prefix("np:")
+        self.names, self.plates, self.np_cache = names, {}, {}
+        for font, rows in ((self.art.small, 1), (self.art.tiny, 1), (self.art.tiny, 2)):
+            per = -(-len(names) // rows) if names else 1
+            lines = [names[k : k + per] for k in range(0, len(names), per)]
+            if all(sum(len(n) * font.w + 12 for n in line) + 4 * (len(line) + 1) <= W for line in lines):
+                break
+        self.plate_font = font
+        for r, line in enumerate(lines):
+            widths = [len(n) * font.w + 12 for n in line]
+            gap = max(4, (W - sum(widths)) // (len(line) + 1))
+            x = (W - sum(widths) - gap * (len(line) - 1)) // 2
+            for name, w in zip(line, widths):
+                self.plates[name] = (x, w, PLATES_Y + r * (font.h + 8))
+                x += w + gap
 
     def _plate(self, name, look=None, dy=0, dx=0):
         """A nameplate on the desk: lit while its agent works, dim while idle, framed and blinking while blocked."""
-        x, w = self.plates[name]
-        look = look or {"working": "lit", "idle": "dim", "blocked": "alert"}[self.status.get(name, ("idle",))[0]]
+        if name not in self.plates:
+            return
+        x, w, y = self.plates[name]
+        if look is None:
+            unknown = self.info.get(name, Agent(name)).status == "unknown"
+            look = "dim" if unknown else {"working": "lit", "idle": "dim", "blocked": "alert"}[self.status[name][0]]
         sp = self.np_cache.get((name, look))
         if sp is None:
-            small = self.art.small
+            small = self.plate_font
             h, tw = small.h + 6, len(name) * small.w
             full, inside, side = (1 << w) - 1, ((1 << (w - 2)) - 1) << 1, (1 << (w - 1)) | 1
             pad = w - tw - (w - tw) // 2
@@ -572,7 +601,7 @@ class Scene:
             else:
                 rows = [(inside if r in (0, h - 1) else side) & dots[r % 2] | text[r] & dots[r % 2] for r in range(h)]
             sp = self.np_cache[name, look] = Sprite(w, rows + [inside & dots[0]], None)
-        self.canvas.put(f"np:{name}", sp, x + dx, PLATES_Y + dy, 4)
+        self.canvas.put(f"np:{name}", sp, x + dx, y + dy, 4)
 
     # --- tracks ------------------------------------------------------------------------------------------------------
 
@@ -639,7 +668,7 @@ class Scene:
             else:
                 self.canvas.drop("led")
             for name, (state, _, _) in self.status.items():
-                if state == "blocked":
+                if state == "blocked" and self.info[name].status != "unknown":
                     self._plate(name, "alert" if n % 4 < 2 else "dim")
             yield 400
 
@@ -749,6 +778,28 @@ def _wrap(text, width):
         else:
             cur = f"{cur} {word}".strip()
     return out + [cur] if cur else out
+
+
+def hhmm(t):
+    """Unix seconds -> local "21:20"."""
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def took(seconds):
+    """A duration as the monitor shows it: 45s, 12m, 2h05, 3d."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}"
+    return f"{seconds // 86400}d"
+
+
+def num(issue):
+    """OLYMPUS-442 -> 442: the short form when space is tight."""
+    return issue.rpartition("-")[2] or issue
 
 
 def _rgb565(r, g, b):

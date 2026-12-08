@@ -6,7 +6,7 @@ A black-and-white halftone scene for the Agents page: a small orb-shaped pet at 
 
 | File | Content |
 |---|---|
-| `manifest.json` | version 4: colours, the plate of each mood, where the moving layers sit, the agents' names (in nameplate order), and `scene`, the description of the render the plates come from |
+| `manifest.json` | version 4: colours, the plate of each mood, where the moving layers sit, and `scene`, the description of the render the plates come from |
 | `scene/plate_idle.pbm`, `scene/plate_working.pbm`, `scene/plate_blocked.pbm` | the 480x320 background of each mood, without eyes and with an empty monitor; the client draws those |
 | `scene/halo.pbm` | the pet and its halo in each of the 12 render frames (the glow travels round the ring), stacked vertically |
 | `scene/keys.pbm` | the keyboard in each of the 12 render frames (different keys lit), stacked vertically |
@@ -26,7 +26,7 @@ All images are binary PBM (P4): a set bit is drawn in `ink`, a clear bit in `pap
 
 - **Mood:** `working` if any agent is working, otherwise `blocked` if any agent is blocked, otherwise `idle`. Each mood has its plate.
 - **Layers over the plate:** halo and key frames, the eyes, the monitor's text and icons, bubbles, particles, the nameplates and the mug. They are composed line by line, and only lines that change are sent to the screen.
-- **Nameplates:** one per name in `agents`, side by side on the desk: lit while the agent works, dotted while it is idle, framed and blinking while it is blocked.
+- **Nameplates:** one per agent in the feed, in its order, side by side on the desk: lit while the agent works, dotted while it is idle, framed and blinking while it is blocked. The art holds no names: they come from Multica, so another instance or renamed agents need no change here.
 - **Text:** nameplates in `Uni2-TerminusBold16` (8x16), the monitor and bubbles in `Uni2-Terminus12x6` (6x12), both from the Pi's console fonts.
 
 ## Rebuild and check

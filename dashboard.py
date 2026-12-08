@@ -33,7 +33,7 @@ SMALL_FONT, BIG_FONT, TINY_FONT = (
     for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12", "Uni2-Terminus12x6")
 )
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "agents")
-MAX_AGENTS, MAX_TITLE = 32, 200
+MAX_AGENTS, MAX_TITLE, MAX_NAME, MAX_COUNT = 32, 200, 40, 1 << 40
 # Adafruit's X11 matrix for the 3.5" resistive PiTFT at rotate=90: raw y -> x, raw x -> inverted y.
 TOUCH_CAL = "108,3850,3968,217,1"
 
@@ -160,6 +160,14 @@ def fetch(url, timeout, limit=1 << 16):
     return parse_http(raw)
 
 
+def _count(v):
+    """A whole number from the feed (count or Unix time): 0 when missing or not a number, never negative or huge."""
+    try:
+        return min(max(int(float(v)), 0), MAX_COUNT)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _progress(v):
     if v is None:
         return None
@@ -173,24 +181,25 @@ ROW_STATE = {"working": "busy", "idle": "ok"}  # agent status -> row colour, for
 def normalise(doc):
     """Aggregator JSON -> [(title, ((name, value, state, progress), ...), agents), ...]; raises on a bad shape.
 
-    agents is None, or ((name, status, issue, title), ...) for an Agents page; its items mirror the agents as rows.
+    agents is None, or a tuple of agents_scene.Agent for an Agents page; its items mirror the agents as rows.
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
         agents, raw = None, p.get("items")
         if "agents" in p:
             agents = tuple(
-                (
-                    str(a.get("name", "")),
-                    str(a.get("status", "")),
-                    str(a.get("issue", "")),
+                agents_scene.Agent(
+                    *(str(a.get(k, ""))[:MAX_NAME] for k in ("name", "status", "issue")),
                     str(a.get("title", ""))[:MAX_TITLE],
+                    *(_count(a.get(k)) for k in ("since", "done", "failed", "queued")),
+                    str(a.get("last", ""))[:MAX_NAME],
+                    str(a.get("last_title", ""))[:MAX_TITLE],
+                    _count(a.get("last_at")),
                 )
                 for a in p["agents"][:MAX_AGENTS]
             )
             raw = [
-                {"name": n, "value": issue or status, "state": ROW_STATE.get(status, "err")}
-                for n, status, issue, _ in agents
+                {"name": a.name, "value": a.issue or a.status, "state": ROW_STATE.get(a.status, "err")} for a in agents
             ]
         items = tuple(
             (str(i.get("name", "")), str(i.get("value", "")), str(i.get("state", "")), _progress(i.get("progress")))

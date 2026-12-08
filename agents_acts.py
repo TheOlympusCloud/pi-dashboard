@@ -14,10 +14,8 @@ from agents_scene import (
     FX,
     HEAD,
     ICON_AT,
-    LOG_LINES,
     MUG_POS,
     PLATES_Y,
-    SNIPPETS,
     TEXT,
     Sprite,
     W,
@@ -25,185 +23,13 @@ from agents_scene import (
     _wrap,
     act,
     ellipse,
+    hhmm,
     on_ink,
     reaction,
+    took,
 )
 
 # --- acts while working ------------------------------------------------------------------------------------------
-
-
-@act("working", 6)
-def act_type_code(s):
-    s.look("oval", dx=7, dy=-1)
-    yield from s.typing(s.rng.choice(SNIPPETS))
-    yield s.rng.randint(600, 1600)
-
-
-@act("working", 2)
-def act_fast_typing(s):
-    s.look("soft", dx=8, dy=0)
-    s.spin(99, 90)
-    yield from s.typing(s.rng.choice(SNIPPETS), speed=(70, 140), typos=False)
-    s.spin(0)
-    s.look("oval")
-
-
-@act("working", 3)
-def act_read_task(s):
-    if not s.tasks:
-        return
-    who, issue, title = s.tasks[s.cursor % len(s.tasks)]
-    s.cursor += 1
-    lines = [who.upper()[:13], issue[:13]] + _wrap(title, 13)[:3]
-    s.screen(lines)
-    for dy in (-2, 0, 2, 4, 6):  # reads line by line
-        for dx in (3, 6, 9):
-            s.look(dx=dx, dy=dy)
-            yield 260
-    yield 600
-
-
-@act("working", 3)
-def act_run_tests(s):
-    rng = s.rng
-    lines = ["$ make test", ""]
-    s.screen(lines, cursor=True)
-    yield 500
-    for k in range(rng.randint(8, 13)):
-        lines[1] += "."
-        s.screen(lines)
-        s.look(dx=6 + k % 3, dy=1)
-        yield rng.randint(90, 260)
-    if rng.random() < 0.15:
-        s.screen(lines + ["1 FAILED"], invert=True)
-        s.look("wide", dx=4, dy=-2)
-        s.fx("q", s.rise("q", FX["q"], HEAD[0], HEAD[1] - 6, steps=6, wobble=0, ms=150))
-        yield 1400
-        s.look("oval", dx=7)
-        yield from s.typing(["fix(test)", "  x = x + 1"], speed=(110, 220))
-        lines = ["$ make test", "............", "all passed"]
-    else:
-        lines.append(f"{rng.randint(12, 96)} passed")
-    s.screen(lines)
-    s.look("oval", art_="happy")
-    yield 1100
-    s.look(art_=None)
-
-
-@act("working", 2)
-def act_build(s):
-    lines = ["$ build", "[           ]"]
-    for k in range(12):
-        lines[1] = "[" + "#" * k + " " * (11 - k) + "]"
-        s.screen(lines)
-        s.look(dx=6, dy=0 if k % 6 else 2)
-        yield s.rng.randint(120, 400)
-    s.screen(lines + ["ok 3.2 MB"])
-    s.fx("sp", s.burst("sp", 330, 60, n=5, sprite=FX["spark"], steps=5, spread=6))
-    yield 900
-
-
-@act("working", 2)
-def act_git(s):
-    steps = [
-        ["$ git commit"],
-        ["$ git commit", "[main 3f2a]"],
-        ["$ git commit", "[main 3f2a]", "$ git push"],
-        ["$ git commit", "[main 3f2a]", "$ git push", "-> origin ok"],
-    ]
-    for lines in steps:
-        s.screen(lines, cursor=True)
-        x, y, keys = s.art.frames["keys"]
-        s.canvas.put("keys", keys[s.rng.randrange(1, len(keys))], x, y, 2)
-        yield 500
-        s.canvas.drop("keys")
-        yield s.rng.randint(300, 700)
-    s.look(art_="happy")
-    yield 900
-    s.look(art_=None)
-
-
-@act("working", 2)
-def act_review_diff(s):
-    rng = s.rng
-    pool = ["- old = 1", "+ new = 2", "  keep()", "- hack()", "+ fix()", "  return", "+ test()"]
-    lines = ["@@ -12 +12 @@"]
-    for _ in range(rng.randint(6, 10)):
-        lines.append(rng.choice(pool))
-        s.screen(lines)
-        s.look(dx=rng.choice((3, 6, 9)), dy=rng.choice((-1, 2, 5)))
-        yield rng.randint(300, 600)
-    s.look(art_="happy" if rng.random() < 0.6 else None)
-    yield 700
-    s.look(art_=None)
-
-
-@act("working", 1)
-def act_grep(s):
-    lines = ["$ grep TODO"]
-    for k in range(s.rng.randint(3, 7)):
-        lines.append(f"app.py:{s.rng.randint(10, 400)}")
-        s.screen(lines)
-        yield 220
-    s.look(dx=6, dy=-3, lid=0.3)
-    yield 1200
-    s.look(lid=0.0)
-
-
-@act("working", 2)
-def act_tail_logs(s):
-    lines = []
-    for _ in range(s.rng.randint(12, 20)):
-        lines.append(s.rng.choice(LOG_LINES))
-        s.screen(lines)
-        s.look(dx=7, dy=s.rng.choice((2, 3, 4)))
-        yield s.rng.randint(110, 260)
-
-
-@act("working", 1)
-def act_deploy(s):
-    spin = "|/-\\"
-    for k in range(16):
-        s.screen(["$ deploy", f"pushing {spin[k % 4]}"])
-        yield 140
-    s.screen(["$ deploy", "", "", "", "    live"])
-    s.canvas.put("icon", BIG["check"], *ICON_AT["check"], 6)
-    s.look(art_="star")
-    s.fx("sp", s.burst("sp", 330, 100, n=6, sprite=FX["star"], steps=6, spread=7))
-    yield 1400
-    s.canvas.drop("icon")
-    s.look(art_=None)
-
-
-@act("working", 1)
-def act_chart(s):
-    rng = s.rng
-    heights = [rng.randint(2, 9) for _ in range(6)]
-    for k in range(1, 10):
-        bars = [min(h, k) for h in heights]
-        rows = ["".join("#" if b >= 10 - r else " " for b in bars for _ in (0, 1)) for r in range(1, 10)]
-        rows = [r for r in rows if r.strip()] or [""]
-        s.screen(["profile:"] + rows[-4:])
-        yield 180
-    s.look(dx=8, dy=1, lid=0.25)
-    yield 1300
-    s.look(lid=0.0)
-
-
-@act("working", 1)
-def act_debug(s):
-    s.screen(["Traceback:", " line 42", "TypeError"], invert=True)
-    s.look("wide", dx=5, dy=-1)
-    s.fx("bang", s.rise("bang", FX["bang"], HEAD[0], HEAD[1] - 4, steps=5, dy=-2, wobble=0, ms=140))
-    yield 1200
-    s.say("hmm...", 1600, think=True)
-    s.look("oval", dx=-6, dy=-6)
-    yield 1500
-    s.fx("bulb", s.rise("bulb", FX["bulb"], HEAD[0] + 2, HEAD[1] - 10, steps=6, dy=-1, wobble=0, ms=180))
-    s.look("wide", dx=0, dy=-4)
-    yield 700
-    s.look("oval", dx=7)
-    yield from s.typing(["int(x) + 1", "# fixed"], speed=(90, 180))
 
 
 @act("working", 2)
@@ -217,7 +43,7 @@ def act_think(s):
     s.look("wide", dx=2, dy=-3)
     yield 600
     s.look("oval", dx=7)
-    yield from s.typing(s.rng.choice(SNIPPETS)[:2], speed=(70, 130), typos=False)
+    yield from s.typing(notes(s)[:2], speed=(70, 130), typos=False)
 
 
 @act("working", 2)
@@ -230,18 +56,6 @@ def act_glance(s):
         yield 300
         s.look()
     yield 700
-
-
-@act("working", 2)
-def act_team_check(s):
-    working = [n for n, s in s.status.items() if s[0] == "working"] or list(s.plates)[:3]
-    for name in working:
-        x, w = s.plates[name]
-        yield from s.gaze(max(-9, min(9, (x + w // 2 - 150) // 25)), 7, 700)
-        s._plate(name, dy=-2)
-        yield 200
-        s._plate(name)
-    yield from s.gaze(7, 0, 300)
 
 
 @act("working", 1)
@@ -272,7 +86,7 @@ def act_hum(s):
     for k in range(4):
         s.fx(f"n{k}", s.rise(f"n{k}", FX["note"], HEAD[0] - 10 + k * 6, HEAD[1] - 4, steps=9, ms=140))
         yield 500
-    yield from s.typing(s.rng.choice(SNIPPETS)[:2])
+    yield from s.typing(notes(s)[:2])
 
 
 @act("working", 1)
@@ -281,65 +95,6 @@ def act_spin_up(s):
     s.look("soft", dx=6, dy=2)
     yield 3000
     s.look("oval")
-
-
-@act("working", 2)
-def act_pair_review(s):
-    others = [n for n, s in s.status.items() if s[0] == "working"]
-    name = s.rng.choice(others) if others else None
-    if name:
-        x, w = s.plates[name]
-        yield from s.gaze(max(-9, min(9, (x + w // 2 - 150) // 25)), 7, 900)
-        s._plate(name, dy=-2)
-    s.say(f"looks good, {name}" if name else "solo run today", 1800)
-    s.look(art_="happy")
-    yield 1400
-    if name:
-        s._plate(name)
-    s.look(art_=None, dx=7, dy=-1)
-
-
-@act("working", 1)
-def act_benchmark(s):
-    rng, ms = s.rng, s.rng.uniform(9, 14)
-    lines = ["$ bench"]
-    for k in range(1, 5):
-        lines.append(f"v{k} {ms:5.1f} ms")
-        s.screen(lines)
-        ms *= rng.uniform(0.6, 0.85)
-        yield 600
-    s.look(art_="star")
-    s.say("faster!", 1200)
-    yield 1200
-    s.look(art_=None)
-
-
-@act("working", 1)
-def act_refactor(s):
-    lines = ["a = load()", "b = parse(a)", "c = check(b)", "save(c)", "# tidy"]
-    s.screen(lines)
-    yield 800
-    for _ in range(4):
-        i = s.rng.randrange(len(lines) - 1)
-        lines[i], lines[i + 1] = lines[i + 1], lines[i]
-        s.screen(lines)
-        s.look(dx=s.rng.choice((4, 8)), dy=s.rng.choice((-2, 2, 5)))
-        yield 500
-    s.screen(["x = parse(", "  load())", "save(check(x))"])
-    s.look(art_="happy")
-    yield 1100
-    s.look(art_=None)
-
-
-@act("working", 2)
-def act_read_docs(s):
-    doc = ["README.md", "", "Install:", " make", "Usage:", " run --fast", "Notes:", " be kind", " to the Pi"]
-    for k in range(len(doc) - 4):
-        s.screen(doc[k : k + 5])
-        for dx in (3, 7):
-            s.look(dx=dx, dy=s.rng.choice((-2, 1, 4)), lid=0.25)
-            yield 350
-    s.look(lid=0.0)
 
 
 @act("working", 1)
@@ -366,27 +121,7 @@ def act_sneeze(s):
     s.look("oval")
 
 
-@act("working", 1)
-def act_backup(s):
-    for pct in range(0, 101, 10):
-        s.screen(["$ backup", f"{pct:3d}%", "[" + "=" * (pct // 10) + " " * (10 - pct // 10) + "]"])
-        yield 220
-    s.screen(["$ backup", "100% safe"])
-    yield 600
-
-
 # --- acts while blocked ------------------------------------------------------------------------------------------
-
-
-@act("blocked", 3)
-def act_alarm(s):
-    for k in range(6):
-        s.screen(["", "", "", "", "  BLOCKED"], invert=k % 2 == 0)
-        s.canvas.put("icon", on_ink(BIG["bang"]) if k % 2 == 0 else BIG["bang"], *ICON_AT["bang"], 6)
-        yield 300
-    s.canvas.drop("icon")
-    s.fx("drop", s.rise("drop", FX["drop"], 88, 60, steps=8, dy=3, wobble=0, ms=150))
-    yield 800
 
 
 @act("blocked", 2)
@@ -396,17 +131,6 @@ def act_fret(s):
         yield 220
     s.say("?!", 1200, think=True)
     yield 1200
-
-
-@act("blocked", 3)
-def act_who_is_stuck(s):
-    names = s.blocked_names()
-    s.screen(["waiting on:"] + [n.upper() for n in names][:4])
-    for name in names[:3]:
-        if name in s.plates:
-            x, w = s.plates[name]
-            yield from s.gaze(max(-9, min(9, (x + w // 2 - 150) // 25)), 7, 900)
-    yield from s.gaze(0, 0, 600)
 
 
 @act("blocked", 2)
@@ -435,31 +159,6 @@ def act_call_help(s):
     s.say("need a hand here", 2200)
     s.look("round", dx=0, dy=0)
     yield 2400
-
-
-@act("blocked", 2)
-def act_retry(s):
-    spin = "|/-\\"
-    for n in (1, 2, 3):
-        for k in range(6):
-            s.screen([f"retry {n}/3 {spin[k % 4]}"])
-            yield 150
-    s.screen(["retry 3/3", "still stuck"])
-    s.look("round", lid=0.4)
-    yield 1200
-    s.look(lid=0.0)
-
-
-@act("blocked", 2)
-def act_ping(s):
-    name = s.blocked_names()[0].lower()[:7]
-    lines = [f"$ ping {name}"]
-    for _ in range(3):
-        lines.append(" ...no reply")
-        s.screen(lines)
-        yield 700
-    s.fx("q", s.rise("q", FX["q"], HEAD[0], HEAD[1] - 6, steps=6, wobble=0, ms=160))
-    yield 900
 
 
 @act("blocked", 1)
@@ -510,13 +209,6 @@ def act_snore_bubble(s):
     yield 500
     s.look("slit", lid=1.0)
     yield 800
-
-
-@act("idle", 2)
-def act_dream(s):
-    s.look("slit", lid=1.0)
-    s.say(s.rng.choice(["*sheep*", "*stars*", "*green CI*", "*no bugs*", "*more RAM*"]), 2600, think=True)
-    yield 2700
 
 
 @act("idle", 2)
@@ -587,13 +279,6 @@ def act_night_watch(s):
     yield 900
 
 
-@act("idle", 2)
-def act_mumble(s):
-    s.look("slit", lid=1.0)
-    s.say(s.rng.choice(["mm... merge...", "five more min", "zz... rebase", "no... tabs..."]), 2000)
-    yield 2200
-
-
 @act("idle", 1)
 def act_hiccup(s):
     s.look("slit", lid=1.0)
@@ -615,72 +300,6 @@ def act_roll_over(s):
 
 
 # --- reactions ---------------------------------------------------------------------------------------------------
-
-
-@reaction("started")
-def react_started(s, name):
-    if s.mood != "working":
-        s._set_mood("working")
-    _, issue, title = s.status.get(name, ("", "", ""))
-    x, w = s.plates.get(name, (240, 0))
-    s.look("wide", dy=6, dx=max(-9, min(9, (x + w // 2 - 150) // 25)))
-    s.spin(1, 90)
-    for dy in (-3, -5, -3, 0):
-        s._plate(name, dy=dy)
-        yield 70
-    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, PLATES_Y, n=6, sprite=FX["spark"], steps=6, spread=5))
-    s.say(f"{name} on {issue}" if issue else f"{name} is on it", 2400)
-    s.screen([name.upper()[:13], issue[:13]] + _wrap(title, 13)[:3])
-    yield 1600
-    s.look("oval", dx=7, dy=-1)
-    yield 700
-
-
-@reaction("finished")
-def react_finished(s, name):
-    x, w = s.plates.get(name, (240, 0))
-    s.look(art_="happy")
-    s.spin(2, 90)
-    s.canvas.put("icon", BIG["check"], *ICON_AT["check"], 6)
-    s.screen([name.upper()[:13], "", "", "", "    done"])
-    s.say(f"nice work, {name}!", 2400)
-    s.fx("conf", s.burst("conf", 150, 10, n=14, steps=12, spread=6, fall=True, ms=110))
-    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, PLATES_Y, n=6, sprite=FX["star"], steps=6, spread=5))
-    for look in ("lit", "dim", "lit", None):
-        s._plate(name, look)
-        yield 250
-    yield 1300
-    s.canvas.drop("icon")
-    s.look(art_=None)
-
-
-@reaction("blocked")
-def react_blocked(s, name):
-    if s.mood == "idle":
-        s._set_mood("blocked")
-    x, w = s.plates.get(name, (240, 0))
-    s.look("round", dx=max(-9, min(9, (x + w // 2 - 150) // 25)), dy=6)
-    for dx in (-3, 3, -3, 3, 0):
-        s._plate(name, dx=dx)
-        yield 60
-    s.say(f"{name} is stuck", 2200)
-    s.canvas.put("icon", on_ink(BIG["bang"]), *ICON_AT["bang"], 6)
-    s.screen([name.upper()[:13], "", "", "", "  BLOCKED"], invert=True)
-    s.fx("drop", s.rise("drop", FX["drop"], 90, 62, steps=8, dy=3, wobble=0, ms=150))
-    yield 1800
-    s.canvas.drop("icon")
-
-
-@reaction("unblocked")
-def react_unblocked(s, name):
-    s.look(lid=1.0)
-    yield 400
-    s.look(lid=0.0, art_="happy")
-    s.say("phew", 1500)
-    x, w = s.plates.get(name, (240, 0))
-    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, PLATES_Y, n=4, sprite=FX["spark"], steps=5))
-    yield 1400
-    s.look(art_=None)
 
 
 @reaction("wake")
@@ -730,12 +349,6 @@ def react_sleep(s, _):
     s.look(lid=1.0)
 
 
-@reaction("alarm")
-def react_alarm(s, _):
-    s._set_mood("blocked")
-    yield from act_alarm(s)
-
-
 @reaction("online")
 def react_online(s, mood):
     s._set_mood(mood)
@@ -762,3 +375,386 @@ def react_offline(s, _):
 
 
 # acts per mood: (weight, method)
+
+
+# --- reading the real feed ------------------------------------------------------------------------------------------
+
+
+def current(s):
+    """The working agent the pet reports on next, in turn; None when nobody works."""
+    work = s.working()
+    if not work:
+        return None
+    s.cursor += 1
+    return work[s.cursor % len(work)]
+
+
+def notes(s):
+    """A working agent's issue and title as lines for the monitor."""
+    a = current(s)
+    return [f"# {a.issue}"[:13]] + _wrap(a.title, 13)[:4] if a else ["# all quiet"]
+
+
+def eyes_on(s, name, ms):
+    """Looks at an agent's nameplate for ms."""
+    dx, dy = s.towards(name)
+    yield from s.gaze(dx, dy, ms)
+
+
+# --- acts while working: the monitor shows what is really going on -----------------------------------------------
+
+
+@act("working", 5)
+def act_type_task(s):
+    """Takes notes on a real task, in bursts, fixing the odd typo."""
+    s.look("oval", dx=7, dy=-1)
+    yield from s.typing(notes(s))
+    yield s.rng.randint(600, 1400)
+
+
+@act("working", 2)
+def act_type_fast(s):
+    """Types a task's notes in a rush, the halo spinning."""
+    s.look("soft", dx=8, dy=0)
+    s.spin(99, 90)
+    yield from s.typing(notes(s), speed=(70, 140), typos=False)
+    s.spin(0)
+    s.look("oval")
+
+
+@act("working", 3)
+def act_read_task(s):
+    """Reads a working agent's task line by line: who, which issue, its title, for how long."""
+    a = current(s)
+    if not a:
+        return
+    ran = f"for {took(s.clock() - a.since)}" if a.since else ""
+    s.screen([a.name.upper()[:13], a.issue[:13], *_wrap(a.title, 13)[:2], ran])
+    for dy in (-2, 0, 2, 4, 6):
+        for dx in (3, 6, 9):
+            s.look(dx=dx, dy=dy)
+            yield 260
+    yield 600
+
+
+@act("working", 3)
+def act_board(s):
+    """Who is at work right now and for how long, looking at each one's nameplate."""
+    work = s.working()
+    for k in range(0, len(work), 4):
+        page = work[k : k + 4]
+        rows = [f"{a.name[:8].upper():8}{took(s.clock() - a.since) if a.since else '':>5}" for a in page]
+        s.screen(["at work:", *rows])
+        for a in page:
+            yield from eyes_on(s, a.name, 700)
+    yield from s.gaze(7, -1, 500)
+
+
+@act("working", 2)
+def act_today(s):
+    """Today's totals, line by line; worried if anything failed, pleased if work got done."""
+    agents = s.agents or ()
+    done, failed, queued = (sum(getattr(a, k) for a in agents) for k in ("done", "failed", "queued"))
+    busy = f"{len(s.working())}/{len(agents)}"
+    lines = ["today:", f"done {done:>8}", f"failed {failed:>6}", f"queued {queued:>6}", f"busy {busy:>8}"]
+    for k in range(1, len(lines) + 1):
+        s.screen(lines[:k])
+        s.look(dx=7, dy=k - 2)
+        yield 350
+    if failed:
+        s.look("round")
+        s.say(f"{failed} failed today", 1600)
+    elif done:
+        s.look(art_="happy")
+    yield 1500
+    s.look(art_=None, shape="oval")
+
+
+@act("working", 2)
+def act_chart(s):
+    """Runs each agent finished today as a bar chart that grows, then a nod to whoever leads."""
+    agents = sorted(s.agents or (), key=lambda a: -a.done)[:6]
+    top = max([a.done for a in agents] + [1])
+    bars = {lv: " ".join("#" if a.done and a.done * 3 >= lv * top else " " for a in agents) for lv in (1, 2, 3)}
+    labels = " ".join(a.name[:1].upper() for a in agents)
+    for shown in (0, 1, 2, 3):
+        s.screen(["done today:", *(bars[lv] if lv <= shown else "" for lv in (3, 2, 1)), labels])
+        yield 400
+    if agents and agents[0].done:
+        yield from eyes_on(s, agents[0].name, 300)
+        s.say(f"{agents[0].name} leads with {agents[0].done}", 1800)
+    yield 1600
+
+
+@act("working", 2)
+def act_log(s):
+    """Scrolls through what the agents did today, as the pet saw it: > started, + finished, ! stuck, ~ free."""
+    lines = [f"{hhmm(t)} {mark}{name[:6].upper()}" for t, name, mark, _ in s.log] or ["no news yet"]
+    for k in range(max(1, len(lines) - 8), len(lines) + 1):
+        s.screen(lines[max(0, k - 5) : k])
+        s.look(dx=7, dy=s.rng.choice((1, 2, 3)))
+        yield 380
+    yield 1200
+
+
+@act("working", 2)
+def act_git(s):
+    """Commits a real task's issue, then pushes, pleased with itself."""
+    a = current(s)
+    if not a:
+        return
+    steps = ["$ git commit", f"-m {a.issue}"[:13], *_wrap(a.title, 13)[:1], "$ git push"]
+    x, y, keys = s.art.frames["keys"]
+    for k in range(1, len(steps) + 1):
+        s.screen(steps[:k], cursor=True)
+        s.canvas.put("keys", keys[s.rng.randrange(1, len(keys))], x, y, 2)
+        yield 500
+        s.canvas.drop("keys")
+        yield s.rng.randint(300, 700)
+    s.look(art_="happy")
+    yield 900
+    s.look(art_=None)
+
+
+@act("working", 2)
+def act_runs(s):
+    """Today's runs as dots, failed ones as x, then the tally."""
+    agents = s.agents or ()
+    done, failed = sum(a.done for a in agents), sum(a.failed for a in agents)
+    marks = "x" * failed + "." * done
+    marks = "".join(s.rng.sample(marks, len(marks)))[:12]
+    lines = ["$ runs today", ""]
+    for ch in marks:
+        lines[1] += ch
+        s.screen(lines)
+        yield s.rng.randint(90, 220)
+    s.screen([*lines, f"ok {done:>10}", f"failed {failed:>6}"])
+    s.look("round" if failed else "oval", art_=None if failed else "happy")
+    yield 1300
+    s.look(art_=None, shape="oval")
+
+
+@act("working", 1)
+def act_last_done(s):
+    """The last issue an agent finished, when, and how long ago."""
+    done = [e for e in s.log if e[2] == "+"]
+    if not done:
+        return
+    t, name, _, issue = done[-1]
+    s.screen(["last done:", name.upper()[:13], issue[:13], hhmm(t), f"{took(s.clock() - t)} ago"])
+    yield from eyes_on(s, name, 2200)
+
+
+@act("working", 1)
+def act_longest(s):
+    """Points out the longest run going on."""
+    work = [a for a in s.working() if a.since]
+    if not work:
+        return
+    a = work[0]
+    ran = took(s.clock() - a.since)
+    s.screen(["longest run:", a.name.upper()[:13], a.issue[:13], ran])
+    yield from eyes_on(s, a.name, 600)
+    s.say(f"{a.name}: {ran} on {a.issue}", 2000)
+    yield 2000
+
+
+@act("working", 1)
+def act_queue(s):
+    """Who has runs waiting."""
+    waiting = [a for a in s.agents or () if a.queued]
+    if not waiting:
+        return
+    s.screen(["waiting:", *(f"{a.name[:9].upper():9}{a.queued:>4}" for a in waiting[:4])])
+    for a in waiting[:4]:
+        yield from eyes_on(s, a.name, 600)
+
+
+@act("working", 2)
+def act_team_check(s):
+    """Checks on the working agents' nameplates one after the other."""
+    for name in [a.name for a in s.working()] or s.names[:3]:
+        yield from eyes_on(s, name, 700)
+        s._plate(name, dy=-2)
+        yield 200
+        s._plate(name)
+    yield from s.gaze(7, 0, 300)
+
+
+@act("working", 2)
+def act_pair_review(s):
+    """Looks over a colleague's work and says so, by name and issue."""
+    work = s.working()
+    a = s.rng.choice(work) if work else None
+    if a:
+        yield from eyes_on(s, a.name, 900)
+        s._plate(a.name, dy=-2)
+    s.say(f"looks good, {a.name}" + (f" ({a.issue})" if a.issue else "") if a else "solo run today", 1800)
+    s.look(art_="happy")
+    yield 1400
+    if a:
+        s._plate(a.name)
+    s.look(art_=None, dx=7, dy=-1)
+
+
+# --- acts while blocked: who is stuck, and for how long --------------------------------------------------------------
+
+
+@act("blocked", 3)
+def act_alarm(s):
+    name = s.blocked_names()[0]
+    for k in range(6):
+        s.screen([name.upper()[:13], "", "", "", "  BLOCKED"], invert=k % 2 == 0)
+        s.canvas.put("icon", on_ink(BIG["bang"]) if k % 2 == 0 else BIG["bang"], *ICON_AT["bang"], 6)
+        yield 300
+    s.canvas.drop("icon")
+    s.fx("drop", s.rise("drop", FX["drop"], 88, 60, steps=8, dy=3, wobble=0, ms=150))
+    yield 800
+
+
+@act("blocked", 3)
+def act_who_is_stuck(s):
+    names = s.blocked_names()
+    now = s.clock()
+    s.screen(["waiting on:", *(f"{n[:8].upper():8}{took(now - s.stuck_at.get(n, now)):>5}" for n in names[:4])])
+    for name in names[:3]:
+        yield from eyes_on(s, name, 900)
+    yield from s.gaze(0, 0, 600)
+
+
+@act("blocked", 2)
+def act_ping(s):
+    name = s.blocked_names()[0].lower()[:7]
+    lines = [f"$ ping {name}"]
+    for _ in range(3):
+        lines.append(" ...no reply")
+        s.screen(lines)
+        yield 700
+    s.fx("q", s.rise("q", FX["q"], HEAD[0], HEAD[1] - 6, steps=6, wobble=0, ms=160))
+    yield 900
+
+
+@act("blocked", 2)
+def act_retry(s):
+    name = s.blocked_names()[0].upper()[:9]
+    spin = "|/-\\\\"
+    for n in (1, 2, 3):
+        for k in range(6):
+            s.screen([name, f"retry {n}/3 {spin[k % 4]}"])
+            yield 150
+    s.screen([name, "retry 3/3", "still stuck"])
+    s.look("round", lid=0.4)
+    yield 1200
+    s.look(lid=0.0)
+
+
+# --- acts while idle that know what happened ------------------------------------------------------------------------
+
+
+@act("idle", 2)
+def act_dream(s):
+    done = [e for e in s.log if e[2] == "+"]
+    dream = f"*{done[-1][3]} done*" if done else s.rng.choice(["*sheep*", "*stars*", "*green CI*"])
+    s.look("slit", lid=1.0)
+    s.say(dream, 2600, think=True)
+    yield 2700
+
+
+@act("idle", 2)
+def act_mumble(s):
+    name = s.rng.choice(s.names) if s.names else "team"
+    s.look("slit", lid=1.0)
+    s.say(s.rng.choice([f"mm... {name}...", f"good job {name}", "five more min", "zz... merge..."]), 2000)
+    yield 2200
+
+
+@act("idle", 2)
+def act_check_time(s):
+    """Half wakes, puts the time and today's count on the monitor, dozes off again."""
+    s.look("slit", lid=0.4)
+    yield 600
+    done = sum(a.done for a in s.agents or ())
+    s.screen(["", f"{hhmm(s.clock()):^13}", "", f"{done} done today"[:13]])
+    s.look(lid=0.0, dx=7, dy=-1)
+    yield 2400
+    s.canvas.drop("screen")
+    s.look("slit", lid=1.0, dx=0, dy=0)
+    yield 600
+
+
+# --- reactions to the feed ----------------------------------------------------------------------------------------------
+
+
+@reaction("started")
+def react_started(s, name):
+    if s.mood != "working":
+        s._set_mood("working")
+    _, issue, title = s.status.get(name, ("", "", ""))
+    x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
+    dx, dy = s.towards(name)
+    s.look("wide", dx=dx, dy=dy)
+    s.spin(1, 90)
+    for up in (-3, -5, -3, 0):
+        s._plate(name, dy=up)
+        yield 70
+    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=6, sprite=FX["spark"], steps=6, spread=5))
+    s.say(f"{name} on {issue}" if issue else f"{name} is on it", 2400)
+    s.screen([name.upper()[:13], issue[:13], *_wrap(title, 13)[:2], f"from {hhmm(s.clock())}"])
+    yield 1600
+    s.look("oval", dx=7, dy=-1)
+    yield 700
+
+
+@reaction("finished")
+def react_finished(s, name):
+    x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
+    done = s.info[name].done if name in s.info else 0
+    s.look(art_="happy")
+    s.spin(2, 90)
+    s.canvas.put("icon", BIG["check"], *ICON_AT["check"], 6)
+    s.screen([name.upper()[:13], "", "", "", f"{done} done today"[:13] if done else "    done"])
+    s.say(f"nice work, {name}!", 2400)
+    s.fx("conf", s.burst("conf", 150, 10, n=14, steps=12, spread=6, fall=True, ms=110))
+    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=6, sprite=FX["star"], steps=6, spread=5))
+    for look in ("lit", "dim", "lit", None):
+        s._plate(name, look)
+        yield 250
+    yield 1300
+    s.canvas.drop("icon")
+    s.look(art_=None)
+
+
+@reaction("blocked")
+def react_blocked(s, name):
+    if s.mood == "idle":
+        s._set_mood("blocked")
+    dx, dy = s.towards(name)
+    s.look("round", dx=dx, dy=dy)
+    for shake in (-3, 3, -3, 3, 0):
+        s._plate(name, dx=shake)
+        yield 60
+    issue = s.status.get(name, ("", "", ""))[1]
+    s.say(f"{name} is stuck" + (f" on {issue}" if issue else ""), 2200)
+    s.canvas.put("icon", on_ink(BIG["bang"]), *ICON_AT["bang"], 6)
+    s.screen([name.upper()[:13], issue[:13], "", "", "  BLOCKED"], invert=True)
+    s.fx("drop", s.rise("drop", FX["drop"], 90, 62, steps=8, dy=3, wobble=0, ms=150))
+    yield 1800
+    s.canvas.drop("icon")
+
+
+@reaction("unblocked")
+def react_unblocked(s, name):
+    s.look(lid=1.0)
+    yield 400
+    s.look(lid=0.0, art_="happy")
+    s.say(f"phew, {name} is free", 1500)
+    x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
+    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=4, sprite=FX["spark"], steps=5))
+    yield 1400
+    s.look(art_=None)
+
+
+@reaction("alarm")
+def react_alarm(s, _):
+    s._set_mood("blocked")
+    yield from act_alarm(s)
