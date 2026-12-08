@@ -1314,3 +1314,230 @@ class MiningRefreshTest(unittest.TestCase):
         for bad in (("ftp://pool", "prl1abc"), (url, "prl1 abc&x=1"), (url, "")):
             with self.assertRaises(ValueError, msg=bad):
                 a.luckypool(*bad)
+
+
+# --- the Music page ----------------------------------------------------------------------------------------------
+
+NOW_PLAYING = {
+    "state": "playing",
+    "player": "Spotify",
+    "title": "Lanterns  Over\tthe Harbour 🎵",
+    "artist": "The Example Quartet",
+    "album": "Placeholder Sessions, Vol. 2",
+    "length": 245.0,
+    "position": 102.0,
+    "cover": "abc",
+    "can_previous": True,
+    "can_next": True,
+    "can_seek": True,
+    "token": SECRET,
+}
+
+
+def png(colour=(128, 128, 128), size=(40, 40)):
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", size, colour).save(out, "PNG")
+    return out.getvalue()
+
+
+class FakeBridge:
+    """call() for a music bridge: answers /now with now, /cover with cover (raises when it is an exception)."""
+
+    def __init__(self, now=None, cover=b""):
+        self.now, self.cover, self.asked = dict(now or NOW_PLAYING), cover, []
+
+    def __call__(self, path, method="GET", limit=a.MAX_BODY):
+        self.asked.append((method, path))
+        if isinstance(self.now, Exception):
+            raise self.now
+        if path == "/cover":
+            if isinstance(self.cover, Exception):
+                raise self.cover
+            return self.cover
+        if method == "POST":
+            self.now["state"] = "paused" if path == "/play-pause" else self.now["state"]
+        return json.dumps(self.now).encode()
+
+
+class MusicFieldsTest(unittest.TestCase):
+    def test_each_field_is_built_and_cleaned_and_nothing_else_passes(self):
+        got = a.music_fields(NOW_PLAYING, "hades")
+        self.assertEqual(got["title"], "Lanterns Over the Harbour")
+        self.assertEqual((got["length"], got["position"], got["can_seek"]), (245.0, 102.0, True))
+        self.assertNotIn("token", got)
+        self.assertNotIn("cover", got)  # the aggregator names its own dithered picture
+        odd = a.music_fields({"state": "paused", "title": "x" * 999, "length": "1", "position": -5, "can_next": 1}, "h")
+        self.assertEqual((len(odd["title"]), odd["length"], odd["position"], odd["can_next"]), (200, None, 0, False))
+        self.assertEqual(a.music_fields({"state": "playing", "length": float("inf")}, "h")["length"], None)
+        self.assertEqual(a.music_fields({"state": "rm -rf"}, "h"), {"state": "stopped", "host": "h"})
+        with self.assertRaises(AttributeError):
+            a.music_fields(["not", "an", "object"], "h")
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
+class CoverFrameTest(unittest.TestCase):
+    def test_each_channel_takes_three_levels_in_the_screens_phase(self):
+        from PIL import Image
+
+        img = Image.new("RGB", (8, 8))
+        img.putdata([(x * 32, y * 32, 200) for y in range(8) for x in range(8)])
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        got = a.cover_frame(out.getvalue(), (8, 8), 30)
+        for y in range(8):
+            for x in range(8):
+                t = (a.BAYER[(y + 30) & 3][x & 3] + 0.5) / 16
+                r, g, b = ((0, 128, 255)[min(max(int(v / 255 * 2 + t), 0), 2)] for v in (x * 32, y * 32, 200))
+                want = ((r >> 3) << 11 | (g >> 2) << 5 | b >> 3).to_bytes(2, "little")
+                self.assertEqual(got[(y * 8 + x) * 2 : (y * 8 + x + 1) * 2], want, (x, y))
+
+    def test_the_picture_fills_the_square_and_is_cut_at_the_centre(self):
+        from PIL import Image
+
+        img = Image.new("RGB", (400, 200), (255, 0, 0))
+        img.paste((0, 255, 0), (100, 0, 300, 200))
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        got = a.cover_frame(out.getvalue())
+        self.assertEqual(len(got), 200 * 200 * 2)
+        self.assertEqual({got[k : k + 2] for k in range(0, len(got), 2)}, {b"\xe0\x07"})  # all green
+        with self.assertRaises(OSError):
+            a.cover_frame(b"not a picture")
+
+
+class MusicTest(unittest.TestCase):
+    def music(self, bridge, covers=True):
+        m = a.Music(bridge, "hades", covers)
+        self.clock = [100.0]
+        m.clock = lambda: self.clock[0]
+        return m
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
+    def test_a_read_serves_the_track_and_its_picture_moving_the_position_on(self):
+        bridge = FakeBridge(cover=png())
+        m = self.music(bridge)
+        self.assertEqual(m.page(), {"state": "offline", "host": "hades"})
+        m.read()
+        self.clock[0] += 2.5
+        page = m.page()
+        self.assertEqual(
+            (page["state"], page["title"], page["position"]), ("playing", "Lanterns Over the Harbour", 104.5)
+        )
+        self.assertEqual((page["cover"], len(m.cover)), ("cover.rgb565?1", 200 * 200 * 2))
+        self.clock[0] += 1000
+        self.assertEqual(m.page()["position"], 245.0)  # never past the end
+        m.read()
+        self.assertEqual(bridge.asked.count(("GET", "/cover")), 1)  # the same picture is not fetched again
+        bridge.now |= {"cover": "def", "state": "paused"}
+        m.read()
+        self.clock[0] += 5
+        self.assertEqual((m.page()["cover"], m.page()["position"]), ("cover.rgb565?2", 102.0))
+
+    def test_a_picture_that_fails_shows_the_record_and_is_tried_again(self):
+        bridge = FakeBridge(cover=OSError("timed out"))
+        m = self.music(bridge)
+        m.read()
+        self.assertNotIn("cover", m.page())
+        m.read()
+        self.assertEqual(bridge.asked.count(("GET", "/cover")), 2)
+        m = self.music(FakeBridge(cover=b"never fetched"), covers=False)  # without Pillow
+        m.read()
+        self.assertEqual((m.page().get("cover"), m.cover), (None, None))
+
+    def test_nothing_playing_has_no_picture_and_hades_is_offline_from_the_second_failed_read(self):
+        bridge = FakeBridge({"state": "stopped", "cover": "abc"})
+        m = self.music(bridge)
+        m.read()
+        self.assertEqual(m.page(), {"state": "stopped", "host": "hades"})
+        self.assertEqual(bridge.asked, [("GET", "/now")])
+        feed = {}
+        bridge.now = OSError("no route to host")
+        self.assertIsInstance(a.music_refresh(feed, [], m), OSError)
+        self.assertEqual(feed["music"]["music"]["state"], "stopped")  # one failed read keeps the page
+        a.music_refresh(feed, [], m)
+        self.assertEqual(feed["music"]["music"], {"state": "offline", "host": "hades"})
+        self.assertEqual([p["title"] for p in json.loads(feed["body"])["pages"]], ["Agents", "Music"])
+
+    def test_a_command_is_passed_on_and_its_answer_is_the_page(self):
+        bridge = FakeBridge(cover=OSError("none"))
+        m = self.music(bridge)
+        self.assertEqual(m.command("play-pause")["state"], "paused")
+        m.command("seek", 61.25)
+        self.assertEqual(bridge.asked[0::2], [("POST", "/play-pause"), ("POST", "/seek?to=61.250")])
+
+    def test_bridge_urls_and_token(self):
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.command, self.path, self.headers["Authorization"]))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            call = a.music_bridge(f"http://127.0.0.1:{srv.server_address[1]}/", "tok")
+            self.assertEqual(call("/next", "POST"), b"{}")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(seen, [("POST", "/next", "Bearer tok")])
+        with self.assertRaises(ValueError):
+            a.music_bridge("hades:8765", "tok")
+        hosts = ("http://hades.local:8765", "http://10.2.0.2:8765/", "http://[fd00::2]:8765")
+        self.assertEqual([a.music_host(u) for u in hosts], ["hades", "10.2.0.2", "fd00::2"])
+
+
+class MusicServerTest(unittest.TestCase):
+    def setUp(self):
+        self.bridge = FakeBridge(cover=OSError("none"))
+        self.music = a.Music(self.bridge, "hades")
+        self.music.read()
+        self.srv = a.make_server("127.0.0.1", 0, {"body": b"{}", "music_bridge": self.music})
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def test_the_pi_reads_the_page_and_asks_for_a_fresh_read(self):
+        self.assertFalse(self.music.wanted.is_set())
+        page = json.loads(d.fetch(f"{self.url}/music.json", 2))
+        self.assertEqual((page["state"], page["host"]), ("playing", "hades"))
+        self.assertTrue(self.music.wanted.is_set())
+        with self.assertRaises(ValueError):
+            d.fetch(f"{self.url}/cover.rgb565", 2)  # 404: no picture
+        self.music.cover = b"\0" * 80000
+        self.assertEqual(len(d.fetch(f"{self.url}/cover.rgb565?3", 2, 1 << 17)), 80000)
+
+    def test_commands(self):
+        page = json.loads(d.fetch(f"{self.url}/music/play-pause", 2, method="POST"))
+        self.assertEqual(page["state"], "paused")
+        d.fetch(f"{self.url}/music/seek?to=12.5", 2, method="POST")
+        for bad in ("/music/seek", "/music/seek?to=-1", "/music/seek?to=inf", "/music/quit", "/next", "/music/"):
+            with self.assertRaises(ValueError, msg=bad):
+                d.fetch(self.url + bad, 2, method="POST")
+        self.assertEqual([p for m, p in self.bridge.asked if m == "POST"], ["/play-pause", "/seek?to=12.500"])
+        self.bridge.now = OSError("hades went away")
+        with self.assertRaises(ValueError):
+            d.fetch(f"{self.url}/music/next", 2, method="POST")  # 502
+
+    def test_without_a_music_bridge_there_is_nothing_to_command(self):
+        srv = a.make_server("127.0.0.1", 0, {"body": b"{}"})
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for path, method in (("/music/next", "POST"), ("/music.json", "GET"), ("/cover.rgb565", "GET")):
+                with self.assertRaises(ValueError):
+                    d.fetch(f"http://127.0.0.1:{srv.server_address[1]}{path}", 2, method=method)
+        finally:
+            srv.shutdown()
+            srv.server_close()

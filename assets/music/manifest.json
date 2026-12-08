@@ -1,0 +1,32 @@
+{
+  "icon-play": {
+    "file": "icon-play.pbm",
+    "w": 24,
+    "h": 24,
+    "colour": "ink"
+  },
+  "icon-pause": {
+    "file": "icon-pause.pbm",
+    "w": 24,
+    "h": 24,
+    "colour": "ink"
+  },
+  "icon-previous": {
+    "file": "icon-previous.pbm",
+    "w": 24,
+    "h": 24,
+    "colour": "ink"
+  },
+  "icon-next": {
+    "file": "icon-next.pbm",
+    "w": 24,
+    "h": 24,
+    "colour": "ink"
+  },
+  "disc": {
+    "file": "disc.pbm",
+    "w": 200,
+    "h": 200,
+    "colour": "ink"
+  }
+}

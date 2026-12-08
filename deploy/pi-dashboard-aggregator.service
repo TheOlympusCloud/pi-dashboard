@@ -4,13 +4,15 @@ Documentation=https://github.com/TheOlympusCloud/pi-dashboard
 
 [Service]
 WorkingDirectory=%h/pi-dashboard
-# The installer's venv: the standard library plus Pillow, for the printer's camera
+# The installer's venv: the standard library plus Pillow, for the printer's camera and the Music page's cover
 ExecStart=%h/pi-dashboard/venv/bin/python -I aggregator.py
 EnvironmentFile=%h/pi-dashboard/aggregator.env
 # MULTICA_TOKEN lives only in this file (mode 600), never in the repo or the unit
 EnvironmentFile=%h/.config/pi-dashboard/multica.env
 # PROXMENUX_TOKEN, likewise; optional: without it the Lab page says it waits for one
 EnvironmentFile=-%h/.config/pi-dashboard/proxmenux.env
+# MUSIC_TOKEN, the music bridge's on hades; optional: without it hades refuses the reads and shows as offline
+EnvironmentFile=-%h/.config/pi-dashboard/music.env
 Restart=always
 RestartSec=10
 

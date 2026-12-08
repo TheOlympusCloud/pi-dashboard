@@ -16,6 +16,12 @@ Spools: with AGG_SPOOLMAN_URL, a Spools page lists the spools Spoolman holds (no
 Mining: with AGG_POOL_URL and AGG_POOL_WALLET, a Mining page shows the wallet's rigs, balance and earnings from a
 luckypool.io pool, with the pool's and the network's figures; read with GETs only, without login.
 
+Music: with AGG_MUSIC_URL and MUSIC_TOKEN, a Music page shows what plays on hades, read from the music bridge there
+(music_bridge.py), with its picture dithered for the Pi (GET /cover.rgb565, needs Pillow). It is read every
+AGG_MUSIC_POLL seconds, and at once while the Pi asks for GET /music.json. The Pi's commands (POST /music/previous,
+/music/play-pause, /music/next, /music/seek?to=<s>) are passed on to the bridge; they are the only requests this
+process sends that change something.
+
 Pages that have no live source (Printer without AGG_PRINTER_URL, Lab without AGG_PROXMENUX_URL) come from the static
 file in AGG_STATIC.
 """
@@ -71,6 +77,10 @@ TEMPS = (("nozzle", "extruder"), ("bed", "heater_bed"), ("chamber", "temperature
 MAX_LANES = 8
 CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
 CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
+COVER, COVER_Y = (200, 200), 30  # the Music page's cover and its top row on the screen
+MAX_COVER = 8 << 20  # bytes of one cover picture
+MUSIC_STALE_POLLS = 2  # failed bridge reads in a row after which hades is served as offline
+MUSIC_COMMANDS = ("previous", "play-pause", "next", "seek")
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 MAX_SPOOLS = 100
 MINING_STALE_POLLS = 3  # failed pool polls in a row after which the Mining page is served as offline
@@ -249,7 +259,7 @@ def publish(feed, static):
     """Rebuilds feed["body"] from the latest live pages."""
     with PUBLISH:
         live = [feed.get("served", {"title": "Agents", "agents": []})]
-        live += [feed[k] for k in ("printer", "spools", "lab", "mining") if k in feed]
+        live += [feed[k] for k in ("printer", "spools", "lab", "mining", "music") if k in feed]
         feed["body"] = json.dumps(document(static, *live)).encode()
 
 
@@ -278,23 +288,23 @@ def refresh(feed, static, run):
     return error
 
 
-def http_get(url, timeout=5, limit=MAX_BODY, headers=None):
-    """The body of a GET on url; raises unless the reply is a 200 of at most limit bytes."""
+def http_get(url, timeout=5, limit=MAX_BODY, headers=None, method="GET"):
+    """The body of a GET (or method) on url; raises unless the reply is a 200 of at most limit bytes."""
     parts = urllib.parse.urlsplit(url)
     kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     conn = kind(parts.hostname, parts.port, timeout=timeout)
     try:
-        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers=headers or {})
+        conn.request(method, (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers=headers or {})
         reply = conn.getresponse()
         body = reply.read(limit + 1)
     finally:
         conn.close()
     if reply.status in (401, 403):
-        raise PermissionError(f"GET {parts.path}: HTTP {reply.status}")
+        raise PermissionError(f"{method} {parts.path}: HTTP {reply.status}")
     if reply.status == 404:
-        raise FileNotFoundError(f"GET {parts.path}: HTTP 404")
+        raise FileNotFoundError(f"{method} {parts.path}: HTTP 404")
     if reply.status != 200 or len(body) > limit:
-        raise OSError(f"GET {parts.path}: HTTP {reply.status}" + (" (too large)" if len(body) > limit else ""))
+        raise OSError(f"{method} {parts.path}: HTTP {reply.status}" + (" (too large)" if len(body) > limit else ""))
     return body
 
 
@@ -900,17 +910,176 @@ def mining_refresh(feed, static, get, name):
 def colour_frame(jpeg, size=CAMERA):
     """A JPEG snapshot -> the camera area in colour, as the PiTFT takes it: RGB565, low byte first, so the Pi copies
     its lines to the screen as they are."""
-    from PIL import Image, ImageChops  # only the camera needs Pillow
+    from PIL import Image  # only the camera and the Music page's cover need Pillow
 
     img = Image.open(io.BytesIO(jpeg))
     if img.width * img.height > 4096 * 4096:
         raise ValueError(f"snapshot of {img.width}x{img.height} is too large")
     img.draft("RGB", size)  # libjpeg decodes at 1/2, 1/4 or 1/8 of the size: a quarter of the full decode's CPU
-    r, g, b = img.convert("RGB").resize(size, Image.NEAREST).split()  # 20 ms less than bilinear, same at this size
+    return rgb565(*img.convert("RGB").resize(size, Image.NEAREST).split())  # 20 ms less than bilinear, same here
+
+
+def rgb565(r, g, b):
+    """Three channel images -> their pixels as the PiTFT takes them: RGB565, low byte first."""
+    from PIL import Image, ImageChops
+
     # RGB565 is rrrrrggg gggbbbbb: its low byte holds the low 3 bits of green and blue, its high one red and the rest
     low = ImageChops.add(g.point(lambda v: (v >> 2 & 7) << 5), b.point(lambda v: v >> 3))
     high = ImageChops.add(r.point(lambda v: v >> 3 << 3), g.point(lambda v: v >> 5))
     return Image.merge("LA", (low, high)).tobytes()
+
+
+BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))  # the house 4x4 ordered dither
+
+
+@functools.cache
+def _least(size, y0):
+    """Two pictures of size, holding per pixel one less than the least channel value that dithers to level 1, and
+    to level 2, of the three (0, 128, 255): level = floor(v / 255 * 2 + t), t = (BAYER + 0.5) / 16 at the pixel's
+    screen position, for a picture whose top row is screen row y0 and whose left column is a multiple of 4."""
+    from PIL import Image
+
+    out = []
+    for level in (1, 2):
+        least = [
+            [
+                min(v for v in range(256) if math.floor(v / 255 * 2 + (BAYER[py][px] + 0.5) / 16) >= level) - 1
+                for px in range(4)
+            ]
+            for py in range(4)
+        ]
+        img = Image.new("L", size)
+        img.putdata([least[(y + y0) & 3][x & 3] for y in range(size[1]) for x in range(size[0])])
+        out.append(img)
+    return out
+
+
+def cover_frame(data, size=COVER, y0=COVER_Y):
+    """A cover picture -> the Music page's cover as the PiTFT takes it: scaled to fill size, cut at the centre, then
+    each channel dithered on its own to three levels with the house pattern, in the screen's phase (README: Music)."""
+    from PIL import Image, ImageChops, ImageOps
+
+    img = Image.open(io.BytesIO(data))
+    if img.width * img.height > 4096 * 4096:
+        raise ValueError(f"cover of {img.width}x{img.height} is too large")
+    img.draft("RGB", size)  # a JPEG decodes at the smallest 1/2^n that still fills size
+    img = ImageOps.fit(img.convert("RGB"), size, Image.BICUBIC)
+    one, two = _least(size, y0)
+    return rgb565(
+        *(
+            ImageChops.add(  # 128 where the value reaches level 1, plus 127 where it reaches level 2
+                ImageChops.subtract(band, one).point(lambda v: 128 if v else 0),
+                ImageChops.subtract(band, two).point(lambda v: 127 if v else 0),
+            )
+            for band in img.split()
+        )
+    )
+
+
+def music_bridge(url, token):
+    """call(path, method="GET", limit=MAX_BODY) -> the body of a request to hades's music bridge at url, with token
+    as a Bearer."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("AGG_MUSIC_URL must be http(s)://host[:port]")
+    head = {"Authorization": f"Bearer {token}"}
+
+    def call(path, method="GET", limit=MAX_BODY):
+        return http_get(url.rstrip("/") + path, 3, limit, head, method)
+
+    return call
+
+
+def music_host(url):
+    """The name the Music page gives the bridge's computer: its host name's first label (hades.local is hades), or its
+    address."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return host if re.fullmatch(r"[\d.]+|.*:.*", host) else host.split(".")[0]
+
+
+def music_fields(raw, host):
+    """The bridge's GET /now -> the Music page's fields, each built by hand; raises on a broken shape."""
+    if raw.get("state") not in ("playing", "paused"):
+        return {"state": "stopped", "host": host}
+    out = {"state": raw["state"], "host": host}
+    out |= {k: " ".join(_text(raw.get(k), MAX_TITLE).split()) for k in ("player", "title", "artist", "album")}
+    out |= {
+        k: None if _number(raw.get(k)) is None else round(min(max(raw[k], 0), 1e7), 3) for k in ("length", "position")
+    }
+    return out | {k: raw.get(k) is True for k in ("can_previous", "can_next", "can_seek")}
+
+
+class Music:
+    """What plays on hades, read from its music bridge with call, for the Music page.
+
+    page() is the page's object as of now, its position moved on while a track plays. ask() answers the Pi's
+    GET /music.json with page() and asks for a fresh read, which the music thread makes at once. read() reads the
+    bridge, and its picture when that changed: dithered here once, it is cover (RGB565) while it is the track's, and
+    the page names it. command() passes the Pi's command on and takes the bridge's answer as a read.
+    """
+
+    def __init__(self, call, host, covers=True):
+        self.call, self.host, self.covers, self.clock = call, host, covers, time.monotonic
+        self.wanted, self.lock = threading.Event(), threading.Lock()
+        self.fields, self.at, self.failures = {"state": "offline", "host": host}, 0.0, 0
+        self.cover, self.cover_id, self.covers_read, self.missed = None, None, 0, None
+
+    def page(self):
+        with self.lock:
+            out, at = dict(self.fields), self.at
+        if out["state"] == "playing" and out["position"] is not None:
+            out["position"] = round(min(out["position"] + self.clock() - at, out["length"] or 1e7), 3)
+        return out
+
+    def ask(self):
+        self.wanted.set()
+        return self.page()
+
+    def read(self):
+        self._take(json.loads(self.call("/now")))
+
+    def failed(self):
+        with self.lock:
+            self.failures += 1
+            if self.failures >= MUSIC_STALE_POLLS:
+                self.fields = {"state": "offline", "host": self.host}
+
+    def command(self, what, to=None):
+        self._take(json.loads(self.call(f"/{what}" + (f"?to={to:.3f}" if what == "seek" else ""), "POST")))
+        return self.page()
+
+    def _take(self, raw):
+        fields = music_fields(raw, self.host)
+        want = str(raw["cover"])[:64] if fields["state"] != "stopped" and raw.get("cover") else None
+        if want != self.cover_id:
+            frame = None
+            try:
+                frame = cover_frame(self.call("/cover", limit=MAX_COVER)) if want and self.covers else None
+            except Exception as e:  # noqa: BLE001 - the record shows meanwhile; tried again next read
+                if self.missed != want:
+                    print(f"music: no picture: {type(e).__name__}: {e}", flush=True)
+                self.missed, want = want, self.cover_id
+            with self.lock:
+                if want != self.cover_id:
+                    self.cover, self.cover_id, self.covers_read = frame, want, self.covers_read + 1
+        if self.cover is not None and want == self.cover_id:
+            fields["cover"] = f"cover.rgb565?{self.covers_read}"
+        with self.lock:
+            self.fields, self.at, self.failures = fields, self.clock(), 0
+
+
+def music_refresh(feed, static, music):
+    """One read of the music bridge: rebuilds the Music page and returns the error, if any. A failed read keeps the
+    page until the MUSIC_STALE_POLLS-th in a row, which serves hades as offline."""
+    try:
+        music.read()
+        error = None
+    except Exception as e:  # noqa: BLE001 - any failure means hades is out of reach
+        music.failed()
+        error = e
+    feed["music"] = {"title": "Music", "music": music.page()}
+    publish(feed, static)
+    return error
 
 
 class Camera:
@@ -957,7 +1126,8 @@ class Camera:
 def make_server(host, port, feed):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            path, camera = self.path.split("?")[0], feed.get("camera")
+            path, camera, music = self.path.split("?")[0], feed.get("camera"), feed.get("music_bridge")
+            cover = music and music.cover
             if path == "/dashboard.json":
                 body, kind = feed["body"], "application/json"
             elif path == "/camera.rgb565" and camera:
@@ -965,9 +1135,40 @@ def make_server(host, port, feed):
                 if body is None:
                     self.send_error(503)  # no fresh frame yet: one is being grabbed
                     return
+            elif path == "/music.json" and music:
+                body, kind = json.dumps(music.ask()).encode(), "application/json"
+            elif path == "/cover.rgb565" and cover:
+                body, kind = cover, "application/octet-stream"
             else:
                 self.send_error(404)
                 return
+            self._reply(body, kind)
+
+        def do_POST(self):
+            """A command for hades's player, passed on to its music bridge; answers with the Music page after it."""
+            parts, music = urllib.parse.urlsplit(self.path), feed.get("music_bridge")
+            what = parts.path.removeprefix("/music/")
+            if not music or what == parts.path or what not in MUSIC_COMMANDS:
+                self.send_error(404)
+                return
+            to = None
+            if what == "seek":
+                try:
+                    to = float(urllib.parse.parse_qs(parts.query)["to"][0])
+                except (KeyError, ValueError):
+                    to = -1.0
+                if not 0 <= to < 1e7:
+                    self.send_error(400)
+                    return
+            try:
+                body = json.dumps(music.command(what, to)).encode()
+            except Exception as e:  # noqa: BLE001 - hades did not take it; the Pi shows what it last knew
+                print(f"music: {what}: {type(e).__name__}: {e}", flush=True)
+                self.send_error(502)
+                return
+            self._reply(body, "application/json")
+
+        def _reply(self, body, kind):
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -1021,9 +1222,15 @@ def main():
     if pool and wallet:
         mining = luckypool(pool, wallet)
         feed["mining"] = {"title": "Mining", "mining": {"state": "offline"}}
+    music_url = os.environ.get("AGG_MUSIC_URL")
+    if music_url:
+        call = music_bridge(music_url, os.environ.get("MUSIC_TOKEN", ""))
+        covers = importlib.util.find_spec("PIL") is not None
+        feed["music_bridge"] = music = Music(call, music_host(music_url), covers)
+        feed["music"] = {"title": "Music", "music": music.page()}
     publish(feed, static)
 
-    def poll_forever(name, step, every):
+    def poll_forever(name, step, every, sleep=time.sleep):
         failing = None
         while True:
             e = step()
@@ -1034,7 +1241,7 @@ def main():
                 else:  # stderr only: the CLI's stdout carries the full agent records
                     err = (getattr(e, "stderr", None) or b"").decode(errors="replace").strip()[:200]
                     print(f"{name}: {type(e).__name__}: {e} {err}", flush=True)
-            time.sleep(every)
+            sleep(every)
 
     threading.Thread(
         target=poll_forever, args=("multica", lambda: refresh(feed, static, run), poll), daemon=True
@@ -1055,6 +1262,15 @@ def main():
         step = functools.partial(mining_refresh, feed, static, mining, urllib.parse.urlsplit(pool).hostname)
         every = float(os.environ.get("AGG_POOL_POLL", "60"))
         threading.Thread(target=poll_forever, args=("pool", step, every), daemon=True).start()
+    if music_url:
+
+        def pause(seconds):  # the Pi asking for GET /music.json cuts the wait short
+            music.wanted.wait(seconds)
+            music.wanted.clear()
+
+        step = functools.partial(music_refresh, feed, static, music)
+        every = float(os.environ.get("AGG_MUSIC_POLL", "10"))
+        threading.Thread(target=poll_forever, args=("music", step, every, pause), daemon=True).start()
     make_server(host, int(port), feed).serve_forever()
 
 

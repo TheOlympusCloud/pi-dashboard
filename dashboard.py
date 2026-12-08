@@ -11,8 +11,8 @@ only the lines that changed are repainted, and only while it is shown. The Print
 page (printer_page.py) shows the printer's camera, fetched next to the feed only
 while that page is shown; the Spools page, the spools Spoolman holds; the Lab page
 (lab_page.py), the Proxmox host as ProxMenux sees it; the Mining page (mining_page.py),
-a wallet's rigs and earnings on its pool. A swipe up or down scrolls a page of
-several screens.
+a wallet's rigs and earnings on its pool; the Music page (music_page.py), what plays on hades, with buttons
+and a time bar that send commands back through the aggregator. A swipe up or down scrolls a page of several screens.
 """
 
 import array
@@ -29,11 +29,12 @@ import zlib
 import agents_scene
 import lab_page
 import mining_page
+import music_page
 import printer_page
 
 W, H = 480, 320
 ROW_H, ROWS = 32, 10
-MAX_PAGES = 5
+MAX_PAGES = 6
 SWIPE_PX = 80  # horizontal travel that turns a press into a page change
 TAP_PX = 30  # a press that travels less than this either way is a tap
 BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
@@ -156,19 +157,21 @@ def parse_http(raw):
     return body
 
 
-def fetch(url, timeout, limit=1 << 16):
-    """Plain HTTP/1.0 GET on a raw socket: http.client costs ~5 MB RSS and 1 s of import on the B+.
+def fetch(url, timeout, limit=1 << 16, method="GET"):
+    """Plain HTTP/1.0 GET (or a bodiless method) on a raw socket: http.client costs ~5 MB RSS and 1 s of import on
+    the B+.
 
     file:// URLs read a local file (the mock contract, before an aggregator exists).
     """
-    if url.startswith("file://"):
+    if url.startswith("file://") and method == "GET":
         return _read(url[7:])
     if not url.startswith("http://"):
         raise ValueError("only http:// and file:// URLs are supported")
     hostport, _, path = url[7:].partition("/")
     host, _, port = hostport.partition(":")
     with socket.create_connection((host, int(port or 80)), timeout) as s:
-        s.sendall(f"GET /{path} HTTP/1.0\r\nHost: {hostport}\r\n\r\n".encode())
+        length = "" if method == "GET" else "Content-Length: 0\r\n"
+        s.sendall(f"{method} /{path} HTTP/1.0\r\nHost: {hostport}\r\n{length}\r\n".encode())
         raw = bytearray()  # a camera frame is 115 kB: appending to bytes would copy it over and over
         while chunk := s.recv(65536):
             raw += chunk
@@ -201,7 +204,8 @@ def normalise(doc):
 
     scene is what draws the page instead of rows: None, a tuple of agents_scene.Agent for an Agents page (its
     items mirror the agents as rows), or for the pages without items a printer_page.Printer (Printer page),
-    printer_page.Spools (Spools page), lab_page.Lab (Lab page) or mining_page.Mining (Mining page).
+    printer_page.Spools (Spools page), lab_page.Lab (Lab page), mining_page.Mining (Mining page) or
+    music_page.Music (Music page).
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
@@ -214,6 +218,8 @@ def normalise(doc):
             agents, raw = lab_page.parse(p["proxmox"]), ()
         elif "mining" in p:
             agents, raw = mining_page.parse(p["mining"]), ()
+        elif "music" in p:
+            agents, raw = music_page.parse(p["music"]), ()
         elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
@@ -271,6 +277,12 @@ class Touch:
                 self.samples.append((self.rx, self.ry))
         return None
 
+    def held(self):
+        """While pressed, from its fourth sample on: (start, now) at screen coordinates, the medians of its second to
+        fourth samples and of its last three; else None."""
+        s = self.samples
+        return (self.map(*_median(s[1:4])), self.map(*_median(s[-3:]))) if s and len(s) >= 4 else None
+
     def map(self, rx, ry):
         x0, x1, y0, y1, swap = self.cal
         if swap:
@@ -297,15 +309,16 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None, mining=None):
+    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None, mining=None, music=None):
         self.s, self.font, self.panel, self.printer_view, self.spools_view = screen, font, panel, printer, spools
-        self.lab_view, self.mining_view = lab, mining
-        self.pages, self.page = [], 0
+        self.lab_view, self.mining_view, self.music_view = lab, mining, music
+        self.pages, self.page, self.data_at = [], 0, 0.0
         self.failing, self.badge = False, False
         self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
+        self.live, self.cover, self.command = None, ("", None), None  # the Music page's own reads, picture, command
 
     def set_data(self, pages, now):
-        self.pages, self.failing = pages, False
+        self.pages, self.failing, self.data_at = pages, False, now
         self.page = min(self.page, len(pages) - 1)
 
     def set_error(self):
@@ -314,10 +327,13 @@ class Dashboard:
     def press(self, start, end, now):
         """A press from start to end: a sideways swipe changes the page; on the Spools, Lab and Mining pages, an upward
         or downward swipe moves a screen, and on the Spools and Mining pages a tap opens or closes a spool's or a
-        rig's details. Any other press does nothing."""
+        rig's details. On the Music page a press that starts on a button or on the time bar is its command, which
+        waits in self.command for the loop to send. Any other press does nothing."""
         dx, dy = end[0] - start[0], end[1] - start[1]
-        sp, mi = self.spools(), self.mining()
-        if abs(dx) < TAP_PX and abs(dy) < TAP_PX:
+        sp, mi, mu = self.spools(), self.mining(), self.music()
+        if mu is not None and self.music_view.grabs(mu[0], start):  # a button or the bar: never a page swipe
+            self.command = self.music_view.release(mu[0], start, end, now)
+        elif abs(dx) < TAP_PX and abs(dy) < TAP_PX:
             if sp is not None:
                 self.spools_view.tap(sp, *end, now)
             elif mi is not None:
@@ -329,6 +345,18 @@ class Dashboard:
         else:
             self.swipe(start, end)
 
+    def hold(self, start, at, now):
+        """A press still in progress, from start to where the finger is now: the Music page shows a pressed button
+        or the knob it drags."""
+        mu = self.music()
+        if mu is not None:
+            self.music_view.hold(mu[0], start, at)
+
+    def let_go(self):
+        """No finger on the panel and no command waiting: nothing on the Music page stays held."""
+        if self.music_view:
+            self.music_view.touch = None
+
     def swipe(self, start, end):
         """A press from start to end: swiping left shows the next page, right the previous; pages wrap around."""
         dx, dy = end[0] - start[0], end[1] - start[1]
@@ -338,7 +366,7 @@ class Dashboard:
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
         scene = self.pages[self.page][2] if self.panel and self.pages else None
-        pages = printer_page.Printer | printer_page.Spools | lab_page.Lab | mining_page.Mining
+        pages = printer_page.Printer | printer_page.Spools | lab_page.Lab | mining_page.Mining | music_page.Music
         return None if isinstance(scene, pages) else scene
 
     def _shown(self, kind, view):
@@ -361,6 +389,39 @@ class Dashboard:
         """The current page's wallet when the Mining page is shown; None otherwise."""
         return self._shown(mining_page.Mining, self.mining_view)
 
+    def music(self):
+        """(track, monotonic time it was read) for the shown Music page: its own latest read once it has one, else
+        the feed's; None when the Music page is not shown."""
+        m = self._shown(music_page.Music, self.music_view)
+        return None if m is None else self.live or (m, self.data_at)
+
+    def music_url(self, feed_url):
+        """Where the shown Music page reads what plays, next to the feed; None when it is not shown."""
+        return f"{feed_url.rpartition('/')[0]}/music.json" if self.music() else None
+
+    def set_music(self, body, now):
+        """A read of what plays (GET /music.json, or a command's answer); raises on a broken one."""
+        self.live = music_page.parse(json.loads(body)), now
+
+    def cover_url(self, feed_url):
+        """(name, URL) of the shown track's picture when it is not the one loaded; else None."""
+        mu = self.music()
+        name = mu[0].cover if mu else ""
+        return (name, f"{feed_url.rpartition('/')[0]}/{name}") if name and name != self.cover[0] else None
+
+    def set_cover(self, name, frame):
+        """The picture name names; raises on a broken one, keeping the last."""
+        self.cover = name, music_page.cover_rows(frame)
+
+    def command_url(self, feed_url):
+        what, to = self.command
+        return f"{feed_url.rpartition('/')[0]}/music/{what}" + (f"?to={to:.3f}" if what == "seek" else "")
+
+    def sent(self):
+        """The command was sent, and answered or not: the page lets the button or the knob go."""
+        self.command = None
+        self.music_view.confirm()
+
     def camera_url(self, feed_url):
         """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
         p = self.printer()
@@ -382,6 +443,8 @@ class Dashboard:
             return self.lab_view.wake
         if self.mining() is not None:
             return self.mining_view.wake
+        if self.music() is not None:
+            return self.music_view.wake
         return self.spools_view.wake if self.spools() is not None else None
 
     def row(self, i):
@@ -392,12 +455,13 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, printer, spools, lab, mining, done = (
+        agents, printer, spools, lab, mining, music, done = (
             self.agents(),
             self.printer(),
             self.spools(),
             self.lab(),
             self.mining(),
+            self.music(),
             [],
         )
         views = (
@@ -406,14 +470,17 @@ class Dashboard:
             (self.spools_view, spools),
             (self.lab_view, lab),
             (self.mining_view, mining),
+            (self.music_view, music),
         )
+        if music is None:
+            self.live = None  # back on the page, the feed's read shows until the page's own comes
         for view, shown in views:  # a view not shown, or back online (repaint what the mark covers): paint it all
             if view and (shown is None or self.badge and not self.failing):
                 view.reset()
         if self.badge and not self.failing:
             self.badge = False
             self.drawn.pop(0, None)
-        if printer is not None or spools is not None or lab is not None or mining is not None:
+        if any(v is not None for v in (printer, spools, lab, mining, music)):
             self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
             if printer is not None:
                 done += self.printer_view.draw(printer, self.frame, now)
@@ -421,8 +488,11 @@ class Dashboard:
                 done += self.spools_view.draw(spools, now)
             elif lab is not None:
                 done += self.lab_view.draw(lab, now)
-            else:
+            elif mining is not None:
                 done += self.mining_view.draw(mining, now)
+            else:
+                m, at = music
+                done += self.music_view.draw(m, at, self.cover[1] if self.cover[0] == m.cover else None, now)
         elif agents is None:
             for i in range(ROWS):
                 y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
@@ -479,6 +549,7 @@ def main():
     url = os.environ.get("DASH_URL", "http://127.0.0.1:8080/dashboard.json")
     poll = float(os.environ.get("DASH_POLL", "10"))
     camera_every = float(os.environ.get("DASH_CAMERA", "0.5"))
+    music_every = float(os.environ.get("DASH_MUSIC", "2"))
     cal = tuple(int(v) for v in os.environ.get("DASH_TOUCH_CAL", TOUCH_CAL).split(","))
     flip = os.environ.get("DASH_ROTATE", "0") == "180"
 
@@ -505,10 +576,19 @@ def main():
         printer_page.SpoolsPage(*fonts),
         lab_page.LabPage(*fonts),
         mining_page.MiningPage(*fonts, huge),
+        music_page.MusicPage(*fonts),
     )
     dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H, flip)
-    next_poll, next_camera, was_ok = 0.0, 0.0, None
+    next_poll, next_camera, next_music, was_ok = 0.0, 0.0, 0.0, None
+
+    def take_music(body):
+        """A read of what plays, then its picture when it is not the one loaded."""
+        dash.set_music(body, time.monotonic())
+        cover = dash.cover_url(url)
+        if cover:
+            dash.set_cover(cover[0], fetch(cover[1], 1, 1 << 17))
+
     while True:
         now = time.monotonic()
         if now >= next_poll:
@@ -530,17 +610,41 @@ def main():
                 dash.set_camera(fetch(camera, 1, 1 << 17), time.monotonic())
             except Exception:  # noqa: BLE001, S110 - no new frame: the picture goes stale and the page says so
                 pass
+        music = dash.music_url(url)
+        if not music:
+            next_music = 0.0  # coming to the Music page reads at once
+        elif now >= next_music:
+            next_music = now + music_every
+            try:  # the aggregator answers at once with what it last read, and reads again
+                take_music(fetch(music, 1))
+            except Exception:  # noqa: BLE001, S110 - the page keeps what it last read and moves it on
+                pass
         dash.draw(time.monotonic())
+        if dash.command:
+            # shortcut: the loop waits for hades to take the command (under 1 s, 5 s at most); nothing moves meanwhile
+            try:
+                take_music(fetch(dash.command_url(url), 5, method="POST"))
+            except Exception:  # noqa: BLE001, S110 - not taken: the page shows what it last read
+                pass
+            dash.sent()
+            dash.draw(time.monotonic())
         now, frame = time.monotonic(), dash.next_frame()
         wait = min(next_poll - now, 60 if frame is None else frame - now + 0.001)
         if camera:
             wait = min(wait, next_camera - now)
+        if music:
+            wait = min(wait, next_music - now)
         if select.select([touch_fd], [], [], max(wait, 0))[0]:
             for ev in iter_events(os.read(touch_fd, EV.size * 64)):
                 p = touch.feed(*ev)
                 if p:
                     dash.press(*p, time.monotonic())
                     print(f"press raw={touch.raw} screen={p} page={dash.page}", flush=True)
+            held = touch.held()
+            if held:
+                dash.hold(*held, time.monotonic())
+            elif not dash.command:
+                dash.let_go()  # a press lost to dropped events must not stay pressed
 
 
 if __name__ == "__main__":

@@ -3,14 +3,14 @@
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
-- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools, Lab and Mining pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page and on the Mining page's rigs. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
-- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, its Lab page from ProxMenux Monitor, and its Mining page from the mining pool. Until the aggregator is deployed, the client reads that mock file directly.
+- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools, Lab and Mining pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page, on the Mining page's rigs and on the Music page's buttons and time bar. While a press is held, its start and where the finger is now are the medians of its second to fourth samples and of its last three; the Music page uses them to show a pressed button and to drag its knob. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
+- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, its Lab page from ProxMenux Monitor, its Mining page from the mining pool, and its Music page from a small bridge on hades (`music_bridge.py`), which also takes the Music page's commands back to hades's player. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
 ## Screen
 
-Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 5 pages are shown, in the order the aggregator sends them.
+Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 6 pages are shown, in the order the aggregator sends them.
 
 Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three; the Mining page also uses `Uni2-TerminusBold32x16` for its price and hashrate.
 
@@ -67,6 +67,17 @@ A page with `mining` (see the contract) shows a wallet's rigs on its luckypool.i
 
 When the pool does not answer, or no longer knows the wallet, the page is one screen saying so, and the tape stands still. It also stands still while a rig's details are open. A move repaints only the tape's 16 lines; the rest is drawn again when the data changes and every 10 s to move its ages on (worked out on the Pi's clock), and only the lines that changed are sent.
 
+### Music page
+
+A page with `music` (see the contract) shows what plays on hades, in its own design: the track's picture as a colour halftone (each channel dithered on its own to three levels with the house pattern, so at most 27 colours), the title, artist and album, the player's name, a time bar and three buttons: previous, play or pause, and next. `music_page.py` draws it with the design's own layout code on the Lab page's `Canvas`, with the sprites from `assets/music`; with the design's sample data it gives its mockups pixel for pixel.
+
+- **Buttons:** a tap on a button (its box and 8 px around it) sends its command. The button shows pressed from the touch until hades has taken the command, and at least 150 ms. A button the player cannot use (no previous track, or nothing loaded) is dotted and does nothing.
+- **Time bar:** when the player can seek, a tap on the bar (rows 228–260) seeks there, and a drag moves the knob with the finger and seeks once, on release. Where the bar's area meets the buttons' margin (rows 256–260), the bar wins.
+- A press that starts on a button that works, or on the bar when it seeks, is never a page swipe; anywhere else a sideways swipe changes the page as usual.
+- **States:** PLAYING in gold, PAUSED, NOTHING PLAYING (no player on hades has a track) and OFFLINE (hades does not answer). Without a picture the page shows a record. A character the fonts lack is drawn as `?`.
+
+While a track plays the page moves the time on by itself, and repaints only the time bar's 16 lines when the time or the bar's fill changes. While the page is shown it reads what plays from the aggregator every `DASH_MUSIC` seconds (2), so a change made on hades shows within about 2 to 4 s. A command waits for hades's answer (under a second, at most 5 s), and nothing on the screen moves meanwhile.
+
 ### Spools page
 
 A page with `spoolman` (see the contract) shows the spools Spoolman holds, as cards of 4 columns by 6 rows under a gold `SPOOLS` badge, the number of spools and the kilograms left. Each card has the spool in its filament's colour (dark colours and unknown ones dotted, an empty spool plain), the grams left, the material and vendor, the filament's name and a gold bar of what is left. Spools of one filament sit together, the emptiest first. With more than 24 spools, they come 24 a screen: swipe up for the next screen, down for the previous one, and the header shows which screen is shown and which way there are more (`▲2/3▼`). When Spoolman does not answer, the page says so and shows no spools. The page is repainted only when the spools change.
@@ -95,7 +106,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 
 | Field | Required | Meaning |
 |---|---|---|
-| `pages[].title` | yes | page name (not drawn); the first 5 pages are shown |
+| `pages[].title` | yes | page name (not drawn); the first 6 pages are shown |
 | `pages[].items[].name` | no | left text |
 | `pages[].items[].value` | no | right text, up to 16 characters, in the state colour |
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
@@ -135,6 +146,13 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].mining.history[]`, `.prices[]` | no | `[time, H/s, workers]` of the wallet about every 22 minutes; `[time, USD]` of the coin |
 | `pages[].mining.workers[]` | no | `name`, `hashrate`, `avg`, `last_share`, `since` (first connect), `login`, miner `agent`, `region`, `devices[]` (64 at most); a worker the pool stopped listing stays, at 0 H/s, until a day after its last share |
 | `pages[].mining.pool`, `.network` | no | pool: `name`, `hashrate`, `miners`, `workers`, `blocks` found, `last_block` (Unix time), `fee` (%), `effort` of the current round (1 = a block's work); network: `height`, `difficulty`, `hashrate`, `reward` (coins), `block_time` (s) |
+| `pages[].music` | instead of `items` | makes the page the Music page |
+| `pages[].music.state` | no | `playing`, `paused`, `stopped` (no player has a track) or `offline` (hades does not answer); anything else counts as offline |
+| `pages[].music.host`, `.player` | no | the computer's name (`hades`) and the player's (`Spotify`, `Firefox`, ...) |
+| `pages[].music.title`, `.artist`, `.album` | no | 200 characters at most; several artists already joined with `, ` |
+| `pages[].music.length`, `.position` | no | seconds; `position` as of when the document was served, which the Pi moves on while the track plays |
+| `pages[].music.cover` | no | a file name next to the feed (`cover.rgb565?<n>`, `n` new with each picture) that serves the track's picture: 200x200 pixels of RGB565, low byte first, already dithered (80,000 bytes); none for the record |
+| `pages[].music.can_previous`, `.can_next`, `.can_seek` | no | what the player allows |
 | `pages[].printer.camera` | no | a file name next to the feed (`camera.rgb565`) that serves the camera's frames: 320x180 pixels of RGB565, low byte first, as the screen takes them (115,200 bytes) |
 
 ```json
@@ -150,6 +168,14 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 
 The aggregator decides everything shown: which services, how values are formatted, and when something counts as `warn`. So the Pi never needs a change when a page changes. Tokens stay on the aggregator.
 
+```json
+{"title": "Music", "music": {"state": "playing", "host": "hades", "player": "Spotify", "title": "Lanterns Over the Harbour",
+  "artist": "The Example Quartet", "album": "Placeholder Sessions, Vol. 2", "length": 245.0, "position": 102.0,
+  "cover": "cover.rgb565?1", "can_previous": true, "can_next": true, "can_seek": true}}
+```
+
+Next to the feed, an aggregator with a Music page also serves `GET music.json`, that page's object alone (and it reads hades again at once), and takes the Pi's commands: `POST music/previous`, `music/play-pause`, `music/next` and `music/seek?to=<seconds>`, each answered with `music.json` as it is after the command.
+
 ## Install on the Pi
 
 1. **One-time root setup**: copy `deploy/pi-setup.sh` to the Pi and run `sudo sh pi-setup.sh`, then `sudo reboot`. See "Pi changes" below.
@@ -163,6 +189,7 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 | `DASH_URL` | `http://127.0.0.1:8080/dashboard.json` | `http://` or `file://` |
 | `DASH_POLL` | `10` | seconds between polls |
 | `DASH_CAMERA` | `0.5` | seconds between camera frames while the Printer page is shown |
+| `DASH_MUSIC` | `2` | seconds between reads of what plays while the Music page is shown |
 | `DASH_ROTATE` | `0` | `180` for a panel mounted upside down: the picture and the touches are turned half a turn in software, with no change to the Pi's boot config. It costs the B+ about 9 ms per 185 lines drawn, about 5% more CPU while the Lab network or the camera moves. The calibration stays the one for the panel's own orientation. |
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
@@ -217,6 +244,16 @@ With `AGG_SPOOLMAN_URL` set to Spoolman (`AGG_SPOOLMAN_URL=https://spoolman.loca
 
 With `AGG_POOL_URL` and `AGG_POOL_WALLET` set (`AGG_POOL_URL=https://pearl.luckypool.io` and the wallet your rigs mine to), the aggregator adds a Mining page after the others. Every `AGG_POOL_POLL` seconds (60) it reads the pool's public statistics, without login: `GET /api/stats` and `GET /api/stats_address?address=<wallet>`. Of those it serves only the fields in the contract; the wallet and the transaction and block hashes stay on the aggregator. A failed poll keeps the page; the third in a row makes it `{"state": "offline"}`. The pool lists a worker only while it mines, so the aggregator keeps every worker it has seen and serves one the pool dropped at 0 H/s until a day after its last share; a restart of the aggregator forgets them.
 
+### Music (hades)
+
+With `AGG_MUSIC_URL` set to the music bridge on hades (`AGG_MUSIC_URL=http://hades.local:8765`) and its token stored, the aggregator adds a Music page after the others. To store the token, run `sh ~/pi-dashboard/music-token.sh` on the aggregator's machine and paste the token the bridge made on hades (`cat ~/.config/music-bridge/token` there): it is asked for at a hidden prompt and kept in `~/.config/pi-dashboard/music.env` (mode 600) only. Without it hades refuses every read, and the page says hades is offline.
+
+It reads the bridge's `GET /now` every `AGG_MUSIC_POLL` seconds (10), and at once each time the Pi asks for `music.json`, so it reads every 2 s while the page is shown. Of the answer it serves only the fields in the contract, each built by hand (emoji the fonts lack dropped, spaces collapsed, texts cut at 200 characters). One failed read keeps the page; the second in a row serves hades as offline. The page names the computer after the URL's host (`hades.local` shows as `hades`).
+
+When the track's picture changes, the aggregator fetches it once (`GET /cover`, 8 MB at most), scales it to fill 200x200, cuts it at the centre, dithers each channel to three levels with the house pattern in the screen's phase and packs it as RGB565. That needs Pillow, like the camera; without it the page shows the record. On the B+ it takes about 160 ms for a 640x640 JPEG, once per track. A picture that fails to load shows the record and is tried again at the next read.
+
+The Pi's commands go on to the bridge as they come (`POST /previous`, `/play-pause`, `/next`, `/seek?to=<s>`, with the token), and the bridge's answer, once the player shows the change (half a second at most), is the page the Pi gets back. These are the only requests the aggregator sends that change anything anywhere. The aggregator does not ask the Pi for a login: on the Pi it listens on 127.0.0.1 only, but an aggregator on a lab server that listens on the network lets anyone who reaches its port press the Music page's buttons.
+
 ### Lab (ProxMenux)
 
 With `AGG_PROXMENUX_URL` set to ProxMenux Monitor (`AGG_PROXMENUX_URL=https://monitor.local.theolympus.cloud`), the aggregator serves a live Lab page in place of the mock one. It needs a ProxMenux API token: create one in ProxMenux Monitor (Security, API Tokens; `read_only` is enough), then on the aggregator's machine run `sh ~/pi-dashboard/proxmenux-token.sh`. It asks for the token at a hidden prompt, keeps it in `~/.config/pi-dashboard/proxmenux.env` (mode 600) and nowhere else, and restarts the aggregator. Please don't paste the token in a chat or an issue. With 2FA on your ProxMenux account, ProxMenux 1.2.9's page asks for a code when you create the token but shows no field for it (it checks for 2FA without your session). Then let the script create the token: `sh ~/pi-dashboard/proxmenux-token.sh --create` asks for your ProxMenux user, password (hidden) and two 2FA codes (ProxMenux takes each code once), creates a read-only token named `pi-dashboard` and stores it, without showing it. The password is sent to ProxMenux only, and not kept.
@@ -241,6 +278,18 @@ Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 | Disable `rpcbind.socket`, `rpcbind.service`, `nfs-blkmap.service` | NFS isn't used; rpcbind listens on port 111 | `systemctl enable --now` the same units |
 | Create `/etc/cloud/cloud-init.disabled` | cloud-init only matters on first boot and costs ~40 s of every boot | delete the file |
 
+## hades changes
+
+The Music page needs one thing on hades: the music bridge, `music_bridge.py`. It is a small HTTP server that reads the MPRIS media players on the logged-in user's session bus through `busctl` (systemd's, already there) and passes the four commands on to the player it shows: the one that plays (the one that played last, if several do), else the last one shown, else one that is paused with a track. It uses the Python standard library only. `deploy/music-bridge.nix` installs it on NixOS; import it from hades's configuration with `music_bridge.py` one folder up, as in this repository (or change the path in it), and switch.
+
+| Change | Why | Revert |
+|---|---|---|
+| A user service, `music-bridge`: nixpkgs' Python 3 running `music_bridge.py` from the Nix store, while you are logged in | reads what plays and passes the commands on | remove the import of `deploy/music-bridge.nix` and switch |
+| TCP port 8765 open in the firewall (`MUSIC_BRIDGE_LISTEN`) | the Pi reads the bridge over the LAN | the same switch closes it |
+| `~/.config/music-bridge/token` (mode 600), made on the bridge's first start | every request needs it as a Bearer token; the aggregator keeps a copy | `rm -r ~/.config/music-bridge` |
+
+With the token, a request can read what plays (the fields of `GET /now` and the track's picture) and press previous, play or pause, next and seek on the player the page shows. Nothing else: no other D-Bus call, no volume, and no file but the track's picture, served only if it starts like a JPEG, PNG, GIF or WebP. Without the token every request is refused (401). The token and the track cross the LAN in clear over HTTP.
+
 ## Measured on the B+
 
 These are the dashboard process's own numbers, measured with `/proc/<pid>/schedstat` and `/proc/<pid>/status` against the mock served over HTTP from the Pi itself.
@@ -262,6 +311,8 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 The Lab page, measured on 2026-12-08 with the host's real traffic (14 pulses running): its network screen costs the dashboard 12.1 % of the CPU and the whole Pi 19.5 % (509 lines/s), with the pulses at 5 frames a second; at 10, as the design has it, it took 45 % and 58 %. A screen's data changes with every poll (10 s), and repainting it takes 180-480 ms, 2-5 % more. The other screens do not move between polls.
 
 The Mining page in the ticker design, measured on 2026-12-08 with the real data (a separate dashboard on the overview, turned 180° as mounted, 60 s): 11.8 % of the CPU for the dashboard and 21.0 % for the whole Pi, 107 lines/s, 12.4 MB RSS. Almost all of it is the tape: a move takes about 15 ms of the B+'s CPU and sends 16 lines, 5 times a second. A whole screen takes 180-300 ms to draw (the overview 0.7 s the first time, while its glyphs and coin are cached) and is drawn again every 10 s and when the data changes. The rate is `TAPE_HZ` in `mining_page.py`.
+
+The Music page, measured on 2026-12-08 with a stand-in for the bridge on the Pi itself serving the design's sample track (a separate dashboard and aggregator, the panel turned 180°, 60 s each, CPU from `/proc/<pid>/stat`): while a track plays, the dashboard takes 3.2 % of the CPU and the aggregator 1.1 %, and 43 lines/s are sent (the time each second and the bar about every 0.7 s, 16 lines each); paused, 0.35 % and 1.1 %, and nothing is sent. RSS: 13.5 MB and 20.5 MB. The whole Pi was 13.3 % busy while playing and 10.2 % while paused, both counting the live aggregator and the stand-in (0.5 %). A new track costs the dashboard about 150 ms (the whole page; 300 ms the first time) and the aggregator about 160 ms for a 640x640 picture; each second that moves costs the dashboard 17 ms.
 
 The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
 
@@ -292,7 +343,7 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 ## Development
 
 ```sh
-python3 -m unittest        # tests, standard library only; the camera's tests need Pillow and are skipped without it
+python3 -m unittest        # tests, standard library only; the camera and Music cover tests need Pillow and are skipped without it
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
 python3 assets/agents/tools/preview.py --check      # needs the Pi's console fonts, see --fonts

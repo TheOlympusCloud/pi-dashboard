@@ -4,8 +4,8 @@
 set -eu
 host=${1:?usage: deploy/install.sh user@host}
 cd "$(dirname "$0")/.."
-tar -cf - dashboard.py agents_scene.py agents_acts.py printer_page.py lab_page.py mining_page.py mock assets/agents/manifest.json \
-  assets/agents/scene assets/lab assets/mining \
+tar -cf - dashboard.py agents_scene.py agents_acts.py printer_page.py lab_page.py mining_page.py music_page.py mock assets/agents/manifest.json \
+  assets/agents/scene assets/lab assets/mining assets/music \
   deploy/pi-dashboard.service deploy/dashboard.env | ssh "$host" '
   set -eu
   rm -rf ~/pi-dashboard/assets

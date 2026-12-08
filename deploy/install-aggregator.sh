@@ -26,12 +26,13 @@ on_pi=0
 # so does a host that runs the dashboard, also when it is given alone (an update)
 [ -z "$pi" ] && ssh "$host" '[ -e ~/pi-dashboard/dashboard.env ]' && on_pi=1
 tar -cf - aggregator.py mock/dashboard.json deploy/aggregator.env deploy/pi-dashboard-aggregator.service \
-  deploy/multica-token.sh deploy/proxmenux-token.sh | ssh "$host" '
+  deploy/multica-token.sh deploy/proxmenux-token.sh deploy/music-token.sh | ssh "$host" '
   set -eu
   mkdir -p ~/pi-dashboard ~/.config/systemd/user
   tar -C ~/pi-dashboard -xf -
   mv ~/pi-dashboard/deploy/pi-dashboard-aggregator.service ~/.config/systemd/user/
-  mv ~/pi-dashboard/deploy/multica-token.sh ~/pi-dashboard/deploy/proxmenux-token.sh ~/pi-dashboard/
+  mv ~/pi-dashboard/deploy/multica-token.sh ~/pi-dashboard/deploy/proxmenux-token.sh ~/pi-dashboard/deploy/music-token.sh \
+    ~/pi-dashboard/
   [ -e ~/pi-dashboard/aggregator.env ] || mv ~/pi-dashboard/deploy/aggregator.env ~/pi-dashboard/
   rm -rf ~/pi-dashboard/deploy'
 # Settings, on the host; "-" stands for "not given" (ssh would drop an empty argument)
@@ -49,7 +50,7 @@ if [ "$1" = 1 ]; then  # on the Pi: serve its own dashboard only, and poll gentl
   set_key AGG_RUNS_PAGE 50
 fi
 grep -E '^(AGG_SOURCE|AGG_LISTEN|AGG_POLL|AGG_PRINTER_URL|MULTICA_SERVER_URL|MULTICA_WORKSPACE_ID)=' "$env"
-# Pillow, for the printer's camera, in a venv of the aggregator's own: no root, and piwheels has it for the Pi B+
+# Pillow, for the printer's camera and the Music page's cover, in a venv of the aggregator's own: no root, and piwheels has it for the Pi B+
 venv=~/pi-dashboard/venv
 if ! "$venv/bin/python" -c 'import PIL, sys; sys.exit(PIL.__version__ != "13.0.0")' 2>/dev/null; then
   echo "installing Pillow 13.0.0 for the printer's camera (about a minute on a Pi B+)"
