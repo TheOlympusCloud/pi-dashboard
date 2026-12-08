@@ -114,6 +114,14 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].spoolman.state` | no | `ok`, or `offline` (then no spools are shown) |
 | `pages[].spoolman.spools[]` | no | `material`, `vendor`, `name`, `color` (`#rrggbb`), `grams` left and `initial` grams when full (100 at most, 24 a screen) |
 | `pages[].spoolman.spools[].id`, `.used`, `.length`, `.nozzle`, `.bed`, `.diameter`, `.density`, `.location`, `.last_used` | no | for a spool's details: Spoolman's id, grams used, metres left, nozzle and bed °C, mm, g/cm³, where it is, Unix time it was last used |
+| `pages[].mining` | instead of `items` | makes the page the Mining page |
+| `pages[].mining.state` | no | `ok`; `unknown wallet` (the pool has no shares from it lately) or `offline` (then nothing else) |
+| `pages[].mining.coin`, `.price`, `.hashrate`, `.avg`, `.shares`, `.last_share` | no | the coin's symbol and USD price; the wallet's H/s now and `avg` over `1h`/`6h`/`24h`, accepted shares, Unix time of its last share |
+| `pages[].mining.balance` | no | in coins: `pending` (unlocked, paid out at `threshold`), `locked` (blocks not yet confirmed), `paid` in all |
+| `pages[].mining.earned[]`, `.rewards[]`, `.payments[]` | no | `period` (`1h` to `72h`), `blocks` and `amount` earned; per block: `height`, `time`, `amount`; payouts: `time`, `amount` (30 and 20 at most) |
+| `pages[].mining.history[]`, `.prices[]` | no | `[time, H/s, workers]` of the wallet about every 22 minutes; `[time, USD]` of the coin |
+| `pages[].mining.workers[]` | no | `name`, `hashrate`, `avg`, `last_share`, `since` (first connect), `login`, miner `agent`, `region`, `devices[]` (64 at most); a worker the pool stopped listing stays, at 0 H/s, until a day after its last share |
+| `pages[].mining.pool`, `.network` | no | pool: `name`, `hashrate`, `miners`, `workers`, `blocks` found, `last_block` (Unix time), `fee` (%), `effort` of the current round (1 = a block's work); network: `height`, `difficulty`, `hashrate`, `reward` (coins), `block_time` (s) |
 | `pages[].printer.camera` | no | a file name next to the feed (`camera.rgb565`) that serves the camera's frames: 320x180 pixels of RGB565, low byte first, as the screen takes them (115,200 bytes) |
 
 ```json
@@ -190,6 +198,10 @@ Installed on the Pi, by `deploy/install-aggregator.sh`:
 ### Spools
 
 With `AGG_SPOOLMAN_URL` set to Spoolman (`AGG_SPOOLMAN_URL=https://spoolman.local.theolympus.cloud`), the aggregator adds a Spools page after the others. Every `AGG_SPOOLMAN_POLL` seconds (60) it reads Spoolman's spools (`GET /api/v1/spool`, archived ones excluded) and serves, per spool, only the material, vendor, filament name, colour (the first of a spool of several), grams left and grams when full, and for its details its id, grams used, metres left, nozzle and bed temperatures, diameter, density, location and when it was last used. When Spoolman does not answer, the page is `{"state": "offline"}` and nothing else.
+
+### Mining
+
+With `AGG_POOL_URL` and `AGG_POOL_WALLET` set (`AGG_POOL_URL=https://pearl.luckypool.io` and the wallet your rigs mine to), the aggregator adds a Mining page after the others. Every `AGG_POOL_POLL` seconds (60) it reads the pool's public statistics, without login: `GET /api/stats` and `GET /api/stats_address?address=<wallet>`. Of those it serves only the fields in the contract; the wallet and the transaction and block hashes stay on the aggregator. A failed poll keeps the page; the third in a row makes it `{"state": "offline"}`. The pool lists a worker only while it mines, so the aggregator keeps every worker it has seen and serves one the pool dropped at 0 H/s until a day after its last share; a restart of the aggregator forgets them.
 
 ### Lab (ProxMenux)
 

@@ -13,7 +13,11 @@ them; that needs Pillow, without it the page has no camera.
 
 Spools: with AGG_SPOOLMAN_URL, a Spools page lists the spools Spoolman holds (not archived), read with GETs only.
 
-Pages that have no live source (Lab, and Printer without AGG_PRINTER_URL) come from the static file in AGG_STATIC.
+Mining: with AGG_POOL_URL and AGG_POOL_WALLET, a Mining page shows the wallet's rigs, balance and earnings from a
+luckypool.io pool, with the pool's and the network's figures; read with GETs only, without login.
+
+Pages that have no live source (Printer without AGG_PRINTER_URL, Lab without AGG_PROXMENUX_URL) come from the static
+file in AGG_STATIC.
 """
 
 import contextlib
@@ -69,6 +73,9 @@ CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
 CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 MAX_SPOOLS = 100
+MINING_STALE_POLLS = 3  # failed pool polls in a row after which the Mining page is served as offline
+WORKER_KEPT = 86400  # seconds after its last share that a worker the pool stopped listing is still served
+MAX_WORKERS = 64
 # ProxMenux Monitor reads: path -> (seconds between reads, 0: every poll; seconds a reply is kept while reads fail;
 # the page's sections it feeds, dropped once it is older than that). /api/storage runs smartctl and upsc in
 # /api/hardware/live is uncached, so they are read less often. Never /api/health/full without cached=1,
@@ -242,7 +249,7 @@ def publish(feed, static):
     """Rebuilds feed["body"] from the latest live pages."""
     with PUBLISH:
         live = [feed.get("served", {"title": "Agents", "agents": []})]
-        live += [feed[k] for k in ("printer", "spools", "lab") if k in feed]
+        live += [feed[k] for k in ("printer", "spools", "lab", "mining") if k in feed]
         feed["body"] = json.dumps(document(static, *live)).encode()
 
 
@@ -284,6 +291,8 @@ def http_get(url, timeout=5, limit=MAX_BODY, headers=None):
         conn.close()
     if reply.status in (401, 403):
         raise PermissionError(f"GET {parts.path}: HTTP {reply.status}")
+    if reply.status == 404:
+        raise FileNotFoundError(f"GET {parts.path}: HTTP 404")
     if reply.status != 200 or len(body) > limit:
         raise OSError(f"GET {parts.path}: HTTP {reply.status}" + (" (too large)" if len(body) > limit else ""))
     return body
@@ -744,6 +753,147 @@ def spools_refresh(feed, static, get):
     return error
 
 
+def luckypool(url, wallet):
+    """get() -> (the pool's stats, the wallet's stats) from the luckypool.io pool at url, as parsed JSON. Only GETs;
+    a wallet the pool does not know is a FileNotFoundError."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("AGG_POOL_URL must be http(s)://host[:port]")
+    if not re.fullmatch(r"[0-9A-Za-z+._-]{1,200}", wallet):
+        raise ValueError("AGG_POOL_WALLET is not a wallet address")
+    base, query = url.rstrip("/"), urllib.parse.urlencode({"address": wallet})
+
+    def get():
+        stats = json.loads(http_get(base + "/api/stats", timeout=15))
+        mine = json.loads(http_get(f"{base}/api/stats_address?{query}", timeout=15))
+        if not isinstance(stats, dict) or not isinstance(mine, dict) or not isinstance(mine.get("stats"), dict):
+            raise ValueError("the pool replied without stats")  # noqa: TRY004 - bad data
+        return stats, mine
+
+    return get
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _num(v):
+    """A finite number from the pool, which sends some as strings, else None."""
+    if isinstance(v, str):
+        with contextlib.suppress(ValueError):
+            v = float(v) if any(c in v for c in ".eE") else int(v)
+    return _number(v)
+
+
+def _avg(v):
+    """The pool's {"1h": H/s, "6h": ..., "24h": ...}, without what is not a number."""
+    return {k: n for k in ("1h", "6h", "24h") if (n := _num(_dict(v).get(k))) is not None}
+
+
+def _seconds(ms):
+    return None if (v := _num(ms)) is None else int(v // 1000)
+
+
+def mining_page(stats, mine, workers, now, name):
+    """The Mining page's object from the luckypool.io pool's stats and the wallet's (README: Mining page); builds
+    every field by hand, so neither the wallet nor any hash is served. Amounts are in coins, times in seconds.
+
+    workers keeps the wallet's workers by name across polls: one the pool stops listing is still served, at 0 H/s
+    and without averages, until WORKER_KEPT after its last share, so a stalled rig does not just vanish.
+    """
+    cfg, net, me = _dict(stats.get("config")), _dict(stats.get("network")), _dict(mine.get("stats"))
+    pool = _dict(_dict(stats.get("stats")).get("pool"))
+    unit = _num(cfg.get("coinUnits")) or 1e8
+
+    def coins(v):
+        return None if (n := _num(v)) is None else round(n / unit, 8)
+
+    out = {"state": "ok", "coin": _text(cfg.get("symbol"), 8), "hashrate": _num(me.get("hashrate")) or 0}
+    out["avg"] = _avg(me.get("hashrateAvg"))
+    _put(out, "price", _num(_dict(stats.get("markets")).get("price")), 6)
+    _put(out, "shares", _num(me.get("acceptedShares")))
+    _put(out, "last_share", _seconds(me.get("lastShare")))
+    balance = {"pending": "unlocked", "locked": "locked", "paid": "paid", "threshold": "paymentThreshold"}
+    out["balance"] = {k: v for k, raw in balance.items() if (v := coins(me.get(raw))) is not None}
+    out["earned"] = [
+        {"period": _text(r.get("period"), 8), "blocks": _num(r.get("blocks")) or 0, "amount": coins(r.get("amount"))}
+        for r in _dicts(mine.get("rewardStats"), 12)
+        if coins(r.get("amount")) is not None
+    ]
+    charts = _dict(mine.get("charts")).get("hashrate")
+    rows = charts if isinstance(charts, list) else []
+    rows = [[_num(x) for x in r[:3]] for r in rows[-200:] if isinstance(r, list)]
+    out["history"] = [r for r in rows if len(r) == 3 and None not in r]  # [time, H/s, workers]
+    rows = stats.get("charts") if isinstance(stats.get("charts"), list) else []
+    rows = [[_num(r[0]), _num(r[5])] for r in rows[-200:] if isinstance(r, list) and len(r) > 5]
+    out["prices"] = [r for r in rows if None not in r]  # [time, price]
+    payments = [str(p).split(":") for p in mine.get("payments") or []] if isinstance(mine.get("payments"), list) else []
+    payments = [{"time": _seconds(p[0]), "amount": coins(p[-1])} for p in payments if len(p) == 3]  # ms:tx:amount
+    out["payments"] = [p for p in payments if None not in p.values()][:20]
+    out["rewards"] = []
+    for r in _dicts(mine.get("rewards"), 30):
+        one = {
+            "height": _num(r.get("height")),
+            "time": _seconds(r.get("timestamp")),
+            "amount": coins(r.get("minerReward")),
+        }
+        if None not in one.values():
+            out["rewards"].append(one)
+    for w in _dicts(mine.get("workers"), MAX_WORKERS):
+        if not (label := _text(w.get("name"), 32)):
+            continue
+        one = {"name": label, "hashrate": _num(w.get("hashrate")) or 0, "avg": _avg(w.get("hashrateAvg"))}
+        for key, raw in (("last_share", "lastShare"), ("since", "firstConnect"), ("login", "loginTime")):
+            _put(one, key, _seconds(w.get(raw)))
+        for key, raw in (("agent", "minerAgent"), ("region", "region")):
+            if text := _text(w.get(raw), 32):
+                one[key] = text
+        devices = w.get("minerDevices") if isinstance(w.get("minerDevices"), list) else []
+        if devices := [t for x in devices if isinstance(x, str) and (t := _text(x, 40))][:16]:
+            one["devices"] = devices
+        workers[label] = one
+    listed = {_text(w.get("name"), 32) for w in _dicts(mine.get("workers"), MAX_WORKERS)}
+    for label, one in list(workers.items()):
+        if label not in listed:
+            if now - one.get("last_share", 0) > WORKER_KEPT:
+                del workers[label]
+            else:
+                workers[label] = {**one, "hashrate": 0, "avg": {}}
+    out["workers"] = [workers[k] for k in sorted(workers)][:MAX_WORKERS]
+    out["pool"] = {"name": name}
+    for key, raw in (("hashrate", "hashrate"), ("miners", "miners"), ("workers", "workers"), ("blocks", "blocksFound")):
+        _put(out["pool"], key, _num(pool.get(raw)))
+    _put(out["pool"], "last_block", _seconds(pool.get("lastBlockFound")))
+    _put(out["pool"], "fee", _num(cfg.get("fee")), 2)
+    if (hashes := _num(pool.get("roundHashes"))) is not None and _num(net.get("difficulty")):
+        out["pool"]["effort"] = round(hashes / _num(net.get("difficulty")), 3)  # the round so far, 1 = one block's work
+    out["network"] = {}
+    for key, raw in (("height", "height"), ("difficulty", "difficulty"), ("hashrate", "hashrate")):
+        _put(out["network"], key, _num(net.get(raw)))
+    _put(out["network"], "reward", coins(net.get("reward")), 8)
+    _put(out["network"], "block_time", _num(net.get("blockTime")), 1)
+    return out
+
+
+def mining_refresh(feed, static, get, name):
+    """One pool poll: rebuilds the Mining page and returns the error, if any. Failed polls keep the page until the
+    MINING_STALE_POLLS-th in a row, which serves it as offline; a wallet the pool does not know has its own state."""
+    try:
+        stats, mine = get()
+        page, error = mining_page(stats, mine, feed.setdefault("workers", {}), time.time(), name), None
+    except FileNotFoundError as e:
+        page, error = {"state": "unknown wallet"}, e
+    except Exception as e:  # noqa: BLE001 - any other failure means the pool is out of reach
+        page, error = None, e
+    feed["mining_failures"] = 0 if page else feed.get("mining_failures", 0) + 1
+    if not page and ("mining" not in feed or feed["mining_failures"] >= MINING_STALE_POLLS):
+        page = {"state": "offline"}
+    if page:
+        feed["mining"] = {"title": "Mining", "mining": page}
+    publish(feed, static)
+    return error
+
+
 def colour_frame(jpeg, size=CAMERA):
     """A JPEG snapshot -> the camera area in colour, as the PiTFT takes it: RGB565, low byte first, so the Pi copies
     its lines to the screen as they are."""
@@ -864,6 +1014,10 @@ def main():
     spools = os.environ.get("AGG_SPOOLMAN_URL")
     if spools:
         feed["spools"] = {"title": "Spools", "spoolman": {"state": "offline"}}
+    pool, wallet = os.environ.get("AGG_POOL_URL"), os.environ.get("AGG_POOL_WALLET")
+    if pool and wallet:
+        mining = luckypool(pool, wallet)
+        feed["mining"] = {"title": "Mining", "mining": {"state": "offline"}}
     publish(feed, static)
 
     def poll_forever(name, step, every):
@@ -894,6 +1048,10 @@ def main():
         step = functools.partial(spools_refresh, feed, static, spoolman(spools))
         every = float(os.environ.get("AGG_SPOOLMAN_POLL", "60"))
         threading.Thread(target=poll_forever, args=("spoolman", step, every), daemon=True).start()
+    if pool and wallet:
+        step = functools.partial(mining_refresh, feed, static, mining, urllib.parse.urlsplit(pool).hostname)
+        every = float(os.environ.get("AGG_POOL_POLL", "60"))
+        threading.Thread(target=poll_forever, args=("pool", step, every), daemon=True).start()
     make_server(host, int(port), feed).serve_forever()
 
 

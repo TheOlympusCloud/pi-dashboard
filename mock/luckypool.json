@@ -1,0 +1,288 @@
+{
+ "stats": {
+  "config": {
+   "coin": "Pearl",
+   "symbol": "PRL",
+   "fee": 1,
+   "coinUnits": 100000000,
+   "coinDifficultyTarget": 120,
+   "paymentInterval": 7200,
+   "unlockDelay": 21600
+  },
+  "stats": {
+   "miners": 4045,
+   "workers": 24103,
+   "hashrate": 6681453691979694000,
+   "pool": {
+    "miners": 4026,
+    "workers": 24074,
+    "hashrate": 6673159415828466000,
+    "roundHashes": 262500575912525820,
+    "lastBlockFound": "1796740546188",
+    "blocksFound": "6924"
+   }
+  },
+  "charts": [
+   [
+    1796735498,
+    4096,
+    22836,
+    6698736774408276000,
+    295928656157741950,
+    1.3172727272727274,
+    0,
+    11
+   ],
+   [
+    1796736818,
+    4091,
+    22821,
+    6669433927396570000,
+    295867005873253600,
+    1.33,
+    0,
+    11
+   ],
+   [
+    1796738138,
+    4071,
+    21570,
+    6321696439703532000,
+    295469703011116200,
+    1.3254545454545454,
+    0,
+    11
+   ],
+   [
+    1796739458,
+    4087,
+    23359,
+    6365744815694492000,
+    295326689847413800,
+    1.3181818181818181,
+    0,
+    11
+   ],
+   [
+    1796740778,
+    4100,
+    24588,
+    6898025882340263000,
+    295290601826882100,
+    1.3136363636363635,
+    0,
+    11
+   ],
+   [
+    1796742098,
+    4095,
+    24918,
+    6782849696796371000,
+    295573902112005300,
+    1.3,
+    0,
+    11
+   ]
+  ],
+  "network": {
+   "hash": "0xabababababababababababababababababababababababababababababababab",
+   "height": 154296,
+   "difficulty": 295501235106612350,
+   "timestamp": 1796743149000,
+   "coinbaseFee": 0,
+   "reward": 210994183430,
+   "blockTime": 212.08620689655172,
+   "hashrate": 95330551765952770000,
+   "rewardPerHashPerDay": 6.107452805521161e-10
+  },
+  "markets": {
+   "price": 1.3099
+  }
+ },
+ "wallet": {
+  "stats": {
+   "wallet": "prl1qexampleexampleexampleexampleexampleexampleexample",
+   "lastShare": "1796737152779",
+   "acceptedShares": "3926",
+   "hashes": "16466837504",
+   "roundHashes": "16466837504",
+   "hashrate": 0,
+   "email": null,
+   "paid": 500307208,
+   "paymentEnabled": true,
+   "paymentThreshold": 500000000,
+   "unlocked": 135583714,
+   "locked": 19508819,
+   "hashrateAvg": {
+    "24h": 98787039099051,
+    "6h": 68379502705891,
+    "1h": 0
+   }
+  },
+  "workers": [
+   {
+    "name": "rig01",
+    "hashrate": 9512345678901,
+    "hashrateAvg": {
+     "1h": 9400000000000,
+     "6h": 9300000000000,
+     "24h": 9100000000000
+    },
+    "lastShare": "1796737152779",
+    "hashes": "1500000000",
+    "roundHashes": "1200000",
+    "region": "EU",
+    "port": 3361,
+    "minerAgent": "SRBMiner-MULTI/2.9.8",
+    "minerDevices": [
+     "NVIDIA GeForce RTX 4090",
+     "NVIDIA GeForce RTX 4090"
+    ],
+    "firstConnect": "1796650752779",
+    "loginTime": "1796733552779",
+    "lastJobDiff": "4000000",
+    "blocksFound": "0"
+   },
+   {
+    "name": "rig02",
+    "hashrate": 0,
+    "hashrateAvg": {
+     "1h": 0,
+     "6h": 4100000000000,
+     "24h": 8800000000000
+    },
+    "lastShare": "1796735652779",
+    "hashes": "900000000",
+    "region": "EU",
+    "port": 3361,
+    "minerAgent": "",
+    "firstConnect": "1796650752779",
+    "loginTime": "1796729952779",
+    "lastJobDiff": "4000000"
+   },
+   {
+    "name": "bad",
+    "hashrate": "x",
+    "hashrateAvg": null,
+    "lastShare": null
+   },
+   "not a worker"
+  ],
+  "charts": {
+   "hashrate": [
+    [
+     1796730698,
+     41633276555247,
+     8
+    ],
+    [
+     1796732018,
+     68127179817677,
+     11
+    ],
+    [
+     1796733338,
+     83266553110496,
+     11
+    ],
+    [
+     1796734659,
+     47310541540054,
+     11
+    ],
+    [
+     1796735978,
+     136254359635355,
+     11
+    ],
+    [
+     1796737299,
+     89214164046959,
+     7
+    ]
+   ]
+  },
+  "payments": [
+   "1796608802144:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef:500307208"
+  ],
+  "rewards": [
+   {
+    "height": 154277,
+    "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "timestamp": 1796741807234,
+    "difficulty": 295028732209198850,
+    "blockReward": 210973947981,
+    "blockShares": 6522693027388,
+    "pplnsShares": 7469652891018,
+    "minerShares": 54525952,
+    "minerReward": 1524638
+   },
+   {
+    "height": 154261,
+    "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "timestamp": 1796738716862,
+    "difficulty": 295970543868706200,
+    "blockReward": 210982339960,
+    "blockShares": 800399487500,
+    "pplnsShares": 833768818049,
+    "minerShares": 8388608,
+    "minerReward": 2101481
+   },
+   {
+    "height": 154258,
+    "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "timestamp": 1796738026864,
+    "difficulty": 295946416343211400,
+    "blockReward": 210983913511,
+    "blockShares": 5223945858524,
+    "pplnsShares": 5964995548743,
+    "minerShares": 54525952,
+    "minerReward": 1909315
+   }
+  ],
+  "rewardStats": [
+   {
+    "period": "1h",
+    "blocks": 1,
+    "amount": 1524638,
+    "startTime": 1796740802530,
+    "endTime": 1796744402530
+   },
+   {
+    "period": "6h",
+    "blocks": 8,
+    "amount": 19508819,
+    "startTime": 1796722802530,
+    "endTime": 1796744402530
+   },
+   {
+    "period": "12h",
+    "blocks": 15,
+    "amount": 44338001,
+    "startTime": 1796701202530,
+    "endTime": 1796744402530
+   },
+   {
+    "period": "24h",
+    "blocks": 30,
+    "amount": 90662529,
+    "startTime": 1796658002530,
+    "endTime": 1796744402530
+   },
+   {
+    "period": "48h",
+    "blocks": 55,
+    "amount": 165865963,
+    "startTime": 1796571602530,
+    "endTime": 1796744402530
+   },
+   {
+    "period": "72h",
+    "blocks": 67,
+    "amount": 201578344,
+    "startTime": 1796485202530,
+    "endTime": 1796744402530
+   }
+  ]
+ }
+}

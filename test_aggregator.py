@@ -1159,3 +1159,155 @@ class LabPageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- the Mining page, from a luckypool.io pool --------------------------------------------------------------------
+
+POOL = json.loads((pathlib.Path(__file__).parent / "mock" / "luckypool.json").read_text())
+LAST_SHARE = 1796737152  # the wallet's last share in the fixture, in seconds
+
+
+def mined(kept=None, now=LAST_SHARE + 60, **wallet):
+    stats, mine = copy.deepcopy(POOL["stats"]), copy.deepcopy(POOL["wallet"])
+    mine.update(wallet)
+    return a.mining_page(stats, mine, {} if kept is None else kept, now, "pearl.luckypool.io")
+
+
+class MiningPageTest(unittest.TestCase):
+    def test_the_wallet_its_balance_and_earnings_are_served_in_coins_and_seconds(self):
+        m = mined()
+        self.assertEqual((m["state"], m["coin"], m["price"]), ("ok", "PRL", 1.3099))
+        self.assertEqual((m["hashrate"], m["shares"], m["last_share"]), (0, 3926, LAST_SHARE))
+        self.assertEqual(m["avg"], {"1h": 0, "6h": 68379502705891, "24h": 98787039099051})
+        self.assertEqual(
+            m["balance"], {"pending": 1.35583714, "locked": 0.19508819, "paid": 5.00307208, "threshold": 5.0}
+        )
+        self.assertEqual(m["earned"][0], {"period": "1h", "blocks": 1, "amount": 0.01524638})
+        self.assertEqual([e["period"] for e in m["earned"]], ["1h", "6h", "12h", "24h", "48h", "72h"])
+        self.assertEqual(m["history"][-1], [1796737299, 89214164046959, 7])
+        self.assertEqual(len(m["history"]), 6)
+        self.assertEqual(m["payments"], [{"time": 1796608802, "amount": 5.00307208}])
+        self.assertEqual(m["rewards"][0], {"height": 154277, "time": 1796741807, "amount": 0.01524638})
+        self.assertNotIn("prl1", json.dumps(m))  # nor tx or block hashes: nothing the page does not show
+
+    def test_the_pool_the_network_and_the_price_history(self):
+        m = mined()
+        self.assertEqual(
+            m["pool"],
+            {
+                "name": "pearl.luckypool.io",
+                "hashrate": 6673159415828466000,
+                "miners": 4026,
+                "workers": 24074,
+                "blocks": 6924,
+                "last_block": 1796740546,
+                "fee": 1,
+                "effort": 0.888,
+            },
+        )
+        self.assertEqual(
+            m["network"],
+            {
+                "height": 154296,
+                "difficulty": 295501235106612350,
+                "hashrate": 95330551765952770000,
+                "reward": 2109.9418343,
+                "block_time": 212.1,
+            },
+        )
+        self.assertEqual(m["prices"][-1], [1796742098, 1.3])
+        self.assertEqual(len(m["prices"]), 6)
+
+    def test_each_worker_is_served_with_its_rig_and_broken_entries_are_dropped(self):
+        m = mined()
+        self.assertEqual([w["name"] for w in m["workers"]], ["bad", "rig01", "rig02"])
+        self.assertEqual(
+            m["workers"][1],
+            {
+                "name": "rig01",
+                "hashrate": 9512345678901,
+                "avg": {"1h": 9400000000000, "6h": 9300000000000, "24h": 9100000000000},
+                "last_share": LAST_SHARE,
+                "since": LAST_SHARE - 86400,
+                "login": LAST_SHARE - 3600,
+                "agent": "SRBMiner-MULTI/2.9.8",
+                "region": "EU",
+                "devices": ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090"],
+            },
+        )
+        self.assertEqual(m["workers"][0], {"name": "bad", "hashrate": 0, "avg": {}})
+
+    def test_a_worker_the_pool_stops_listing_stays_at_zero_until_a_day_after_its_last_share(self):
+        workers = {}
+        mined(workers)
+        m = mined(workers, LAST_SHARE + 7200, workers=[])
+        self.assertEqual([(w["name"], w["hashrate"]) for w in m["workers"]], [("rig01", 0), ("rig02", 0)])
+        self.assertEqual(m["workers"][0]["avg"], {})  # its averages are the pool's to say
+        self.assertEqual([w["name"] for w in mined(workers, LAST_SHARE + 86401, workers=[])["workers"]], [])
+
+    def test_odd_values_are_dropped_not_served(self):
+        m = mined(stats={"hashrate": "fast", "paid": None, "hashrateAvg": [], "lastShare": "soon"}, payments=["x", 3])
+        self.assertEqual((m["hashrate"], m["avg"], m["balance"], m["payments"]), (0, {}, {}, []))
+        self.assertNotIn("last_share", m)
+
+
+class MiningRefreshTest(unittest.TestCase):
+    def test_one_failed_poll_keeps_the_page_and_the_third_serves_offline(self):
+        feed, static = {}, [{"title": "Agents", "agents": []}]
+
+        def broken():
+            raise OSError("no route")
+
+        def good():
+            return copy.deepcopy(POOL["stats"]), copy.deepcopy(POOL["wallet"])
+
+        self.assertIsNone(a.mining_refresh(feed, static, good, "pearl.luckypool.io"))
+        pages = json.loads(feed["body"])["pages"]
+        self.assertEqual([p["title"] for p in pages], ["Agents", "Mining"])
+        for _ in range(2):
+            self.assertIsInstance(a.mining_refresh(feed, static, broken, "pearl.luckypool.io"), OSError)
+            self.assertEqual(json.loads(feed["body"])["pages"][1]["mining"]["state"], "ok")
+        a.mining_refresh(feed, static, broken, "pearl.luckypool.io")
+        self.assertEqual(json.loads(feed["body"])["pages"][1], {"title": "Mining", "mining": {"state": "offline"}})
+
+    def test_a_wallet_the_pool_does_not_know_has_its_own_state(self):
+        def unknown():
+            raise FileNotFoundError("GET /api/stats_address: HTTP 404")
+
+        feed = {}
+        a.mining_refresh(feed, [], unknown, "pearl.luckypool.io")
+        self.assertEqual(json.loads(feed["body"])["pages"][1]["mining"], {"state": "unknown wallet"})
+
+    def test_the_pool_is_read_over_http_with_the_wallet_in_the_query(self):
+        asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                path, _, query = self.path.partition("?")
+                known = urllib.parse.parse_qs(query).get("address") == ["prl1abc+NOCKxyz"]
+                reply = {"/api/stats": POOL["stats"], "/api/stats_address": POOL["wallet"] if known else None}.get(path)
+                data = json.dumps(reply or {"error": "Address not found"}).encode()
+                self.send_response(200 if reply else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        try:
+            stats, mine = a.luckypool(url, "prl1abc+NOCKxyz")()
+            self.assertEqual((stats["config"]["symbol"], mine["stats"]["acceptedShares"]), ("PRL", "3926"))
+            with self.assertRaises(FileNotFoundError):
+                a.luckypool(url, "prl1unknown")()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(asked[0], "/api/stats")
+        for bad in (("ftp://pool", "prl1abc"), (url, "prl1 abc&x=1"), (url, "")):
+            with self.assertRaises(ValueError, msg=bad):
+                a.luckypool(*bad)
