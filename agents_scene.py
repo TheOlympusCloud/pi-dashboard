@@ -8,7 +8,8 @@ Behaviour runs as generators ("tracks") that yield how many ms to wait. The dire
 random for its mood (working, blocked or idle), never one of its last few; a change in the feed interrupts it with
 a reaction. Blinks, the halo, the steam, the monitor's LED and the nameplates run as tracks of their own.
 
-Drawing: layers of 1-bit sprites over the plate, composed line by line as 480-bit ints. Only lines that differ
+Drawing: layers of 1-bit sprites over the plate, composed line by line as 480-bit ints, with a second 480 bits
+above them for the pixels drawn in gold: the halo, the plates of working agents, trophies. Only lines that differ
 from the screen are turned into RGB565, and each draw flushes them as one band (fbtft sends one range anyway).
 Standard library only; it runs on the Pi.
 """
@@ -26,6 +27,8 @@ import weakref
 
 W, H = 480, 320
 FULL = (1 << W) - 1
+BOTH = 1 | 1 << W  # times a line's bits: the same bits in its ink and its gold half
+GOLD = (226, 172, 58)  # the accent colour, here and on the Printer page
 TICK_MS = 100  # changes due within one tick share a flush: at most 10 draws a second, the panel's own limit
 MOODS = ("idle", "working", "blocked")
 MOOD = {"working": "working", "idle": "idle"}  # any other Multica status counts as blocked
@@ -140,24 +143,25 @@ class Glyphs:
 
 
 class Canvas:
-    """Layers of sprites over a plate. compose() returns the lines whose pixels changed since the last call."""
+    """Layers of sprites over a plate. compose() returns the lines whose pixels changed since the last call.
+
+    A line is an int: its low W bits are ink, the W bits above them the ink drawn in gold.
+    """
 
     def __init__(self, plate):
         self.plate, self.lines, self.layers, self.order = plate, list(plate), {}, []
-        self.dirty, self.placed = set(range(H)), weakref.WeakKeyDictionary()  # sprite -> {x: rows}
+        self.dirty, self.placed = set(range(H)), weakref.WeakKeyDictionary()  # sprite -> {(x, gold): rows}
 
     def set_plate(self, plate):
         if plate is not self.plate:
             self.plate = plate
             self.dirty.update(range(H))
 
-    def put(self, name, sprite, x, y, z=0):
-        """Shows sprite with its top-left corner at x, y (it may stick out of the screen)."""
-        old = self.layers.get(name)
-        if old and old[:4] == (z, x, y, sprite):
-            return
+    def put(self, name, sprite, x, y, z=0, gold=False):
+        """Shows sprite with its top-left corner at x, y (it may stick out of the screen); gold draws its ink in
+        gold."""
         at = self.placed.setdefault(sprite, {})
-        rows = at.get(x)
+        rows = at.get((x, gold))
         if rows is None:  # the sprite's rows moved to x as screen-wide ints; most sprites come back to the same x
             shift = W - x - sprite.w
 
@@ -165,8 +169,11 @@ class Canvas:
                 return (r << shift if shift >= 0 else r >> -shift) & FULL
 
             mask = sprite.mask or [(1 << sprite.w) - 1] * sprite.h
-            rows = [(place(b), FULL ^ place(m)) for b, m in zip(sprite.bits, mask)]
-            at[x] = rows
+            rows = [(place(b) * (BOTH if gold else 1), (FULL ^ place(m)) * BOTH) for b, m in zip(sprite.bits, mask)]
+            at[x, gold] = rows
+        old = self.layers.get(name)
+        if old and old[:3] == (z, x, y) and old[4] is rows:
+            return
         self._touch(old)
         self.layers[name] = (z, x, y, sprite, rows)
         self._touch(self.layers[name])
@@ -377,6 +384,7 @@ class Scene:
         self.shown, self.wake, self.np_cache = None, None, {}
         ink, paper = (_rgb565(*art_.colors[k]) for k in ("ink", "paper"))
         self.lut = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
+        self.gold = _rgb565(*GOLD)
         self.plates, self.plate_font = {}, art_.small
 
     # --- driving -------------------------------------------------------------------------------------------------
@@ -414,7 +422,7 @@ class Scene:
         heapq.heappush(self.queue, (self.t + delay, next(self.seq), slot, gen))
 
     def _paint(self, changed):
-        lines, shown, lut, buf = self.canvas.lines, self.shown, self.lut, self.s.buf
+        lines, shown, buf = self.canvas.lines, self.shown, self.s.buf
         if shown is None:
             changed, shown = range(H), [v ^ FULL for v in lines]  # differs from every line in every pixel
             self.shown = shown
@@ -425,13 +433,24 @@ class Scene:
         for y in changed:  # converts only the bytes from the first to the last pixel that changed
             v = lines[y]
             diff = v ^ shown[y]
+            diff = (diff | diff >> W) & FULL  # in ink or in gold
             b0, b1 = (W - diff.bit_length()) // 8, (W - (diff & -diff).bit_length()) // 8 + 1
             o = y * W * 2
-            buf[o + b0 * 16 : o + b1 * 16] = b"".join(map(lut.__getitem__, v.to_bytes(W // 8, "big")[b0:b1]))
+            buf[o + b0 * 16 : o + b1 * 16] = self.line_rgb(v, b0, b1)
             shown[y] = v
         y0, y1 = changed[0], changed[-1] + 1
         self.s.flush(y0, y1)
         return [(y0, y1)]
+
+    def line_rgb(self, v, b0=0, b1=W // 8):
+        """RGB565 of a canvas line, from its byte b0 to b1 (pixel b0 * 8 to b1 * 8): ink, paper, and gold."""
+        out = b"".join(map(self.lut.__getitem__, (v & FULL).to_bytes(W // 8, "big")[b0:b1]))
+        if v >> W:  # gold comes in a few runs (the halo's ring, a plate): paint them over the ink
+            out = bytearray(out)
+            for run in re.finditer("1+", format(v >> W, f"0{W}b")[b0 * 8 : b1 * 8]):
+                a, b = run.span()
+                out[a * 2 : b * 2] = self.gold * (b - a)
+        return out
 
     # --- the feed --------------------------------------------------------------------------------------------------
 
@@ -509,7 +528,7 @@ class Scene:
         """Shows body frame (with the glow where it is on the halo) at the body's offset."""
         x, y, frames = self.art.frames["body"]
         self.body_frame = frame
-        self.canvas.put("body", frames[frame], x + self.offset[0], y + self.offset[1], 1)
+        self.canvas.put("body", frames[frame], x + self.offset[0], y + self.offset[1], 1, gold=True)  # a gold halo
 
     def move(self, dx=0, dy=0):
         """Moves the pet by dx, dy px from its place, in steps of 4: on the dither's grid, so it leaves no seam."""
@@ -642,7 +661,7 @@ class Scene:
             else:  # a dotted frame; the name stays solid, so it reads in the small font too
                 rows = [(inside if r in (0, h - 1) else side) & dots[r % 2] | text[r] for r in range(h)]
             sp = self.np_cache[name, look] = Sprite(w, rows + [inside & dots[0]], None)
-        self.canvas.put(f"np:{name}", sp, x + dx, y + dy, 4)
+        self.canvas.put(f"np:{name}", sp, x + dx, y + dy, 4, gold=look == "lit")
 
     # --- tracks ------------------------------------------------------------------------------------------------------
 
@@ -775,15 +794,15 @@ class Scene:
             yield ms
         self.canvas.drop(name)
 
-    def burst(self, name, x, y, n=8, sprite=None, steps=8, spread=4, fall=False, ms=90):
-        """Particles flying out of x, y (or confetti falling when fall is set)."""
+    def burst(self, name, x, y, n=8, sprite=None, steps=8, spread=4, fall=False, ms=90, gold=False):
+        """Particles flying out of x, y (or confetti falling when fall is set), in gold when gold is set."""
         rng = self.rng
         parts = [(rng.uniform(-spread, spread), rng.uniform(-spread, 1 if fall else spread)) for _ in range(n)]
         for k in range(steps):
             for i, (vx, vy) in enumerate(parts):
                 sp = sprite or (FX["bit"] if i % 2 else FX["bar"])
                 py = y + vy * k + (k * k * 0.6 if fall else 0)
-                self.canvas.put(f"{name}{i}", sp, int(x + vx * k), int(py), 7)
+                self.canvas.put(f"{name}{i}", sp, int(x + vx * k), int(py), 7, gold)
             yield ms
         self.canvas.drop_prefix(name)
 

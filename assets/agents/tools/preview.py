@@ -86,7 +86,6 @@ def gif(art_, path, seconds, seed, base=None):
     from PIL import Image
 
     scene = sc.Scene(Screen(), art_, seed=seed)
-    ink, paper = art_.colors["ink"], art_.colors["paper"]
     frames, last = [], None
     for k in range(seconds * 10):
         t = k / 10
@@ -96,13 +95,8 @@ def gif(art_, path, seconds, seed, base=None):
             frames[-1][1] += 100
             continue
         last = lines
-        img = Image.frombytes("1", (sc.W, sc.H), b"".join(v.to_bytes(sc.W // 8, "big") for v in lines))
-        frames.append([img, 100])
-    pal = [Image.new("P", (1, 1))]
-    pal[0].putpalette(list(paper) + list(ink) + [0] * 762)
-    out = [f.convert("L").point(lambda v: 1 if v else 0).convert("P") for f, _ in frames]
-    for o in out:
-        o.putpalette(list(paper) + list(ink) + [0] * 762)
+        frames.append([Image.frombytes("RGB", (sc.W, sc.H), bytes(scene.s.buf), "raw", "BGR;16"), 100])
+    out = [f.convert("P", palette=Image.ADAPTIVE, colors=4) for f, _ in frames]  # ink, paper and gold
     out[0].save(path, save_all=True, append_images=out[1:], duration=[d for _, d in frames], loop=0, optimize=False)
     print(f"{path}: {len(frames)} distinct frames over {seconds} s")
 

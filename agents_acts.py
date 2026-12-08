@@ -703,7 +703,7 @@ def react_finished(s, name):
     s.screen([name.upper()[:13], "", "", "", f"{done} done today"[:13] if done else "    done"])
     s.say(f"nice work, {name}!", 2400)
     s.fx("conf", s.burst("conf", 150, 10, n=14, steps=12, spread=6, fall=True, ms=110))
-    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=6, sprite=FX["star"], steps=6, spread=5))
+    s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=6, sprite=FX["star"], steps=6, spread=5, gold=True))
     s.fx("trophy", trophy_for(s, name))
     for look in ("lit", "dim", "lit", None):
         s._plate(name, look)
@@ -809,8 +809,8 @@ def glasses():
 GLASSES = glasses()
 
 
-def prop(s, name, sprite, x, y, z=6):
-    s.canvas.put(f"prop:{name}", sprite, round(x), round(y), z)
+def prop(s, name, sprite, x, y, z=6, gold=False):
+    s.canvas.put(f"prop:{name}", sprite, round(x), round(y), z, gold)
 
 
 def drop(s, *names):
@@ -1158,7 +1158,7 @@ def trophy_for(s, name):
     """A trophy rises from an agent's nameplate."""
     x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
     for y in range(py - 4, py - 40, -6):
-        prop(s, "trophy", TROPHY, x + w // 2 - 4, y)
+        prop(s, "trophy", TROPHY, x + w // 2 - 4, y, gold=True)
         yield 90
     yield 600
     drop(s, "trophy")

@@ -104,6 +104,14 @@ class CanvasTest(unittest.TestCase):
         self.c.compose()
         self.assertEqual(self.c.lines[0] >> (sc.W - 3), 0b011)
 
+    def test_gold_layers_mark_their_ink_gold_until_a_plain_layer_covers_it(self):
+        self.c.put("halo", sc.art("###"), 0, 0, z=1, gold=True)
+        self.c.put("eye", sc.art(" #"), 0, 0, z=2)  # the space is transparent: the halo shows through
+        self.c.compose()
+        line = self.c.lines[0]
+        self.assertEqual((line & sc.FULL) >> (sc.W - 3), 0b111)  # ink
+        self.assertEqual((line >> sc.W) >> (sc.W - 3), 0b101)  # of which gold
+
     def test_sprites_are_clipped_at_the_edges(self):
         self.c.put("l", sc.art("###"), -2, 0)
         self.c.put("r", sc.art("###"), sc.W - 1, 1)
@@ -211,8 +219,9 @@ class SceneTest(unittest.TestCase):
         while t < 60:
             scene.draw(feed(Iris="working") if t < 30 else feed(Argus="error"), t)
             t = scene.wake
-        full = b"".join(b"".join(map(scene.lut.__getitem__, v.to_bytes(sc.W // 8, "big"))) for v in scene.canvas.lines)
+        full = b"".join(scene.line_rgb(v) for v in scene.canvas.lines)
         self.assertEqual(bytes(screen.buf), full)
+        self.assertIn(sc._rgb565(*sc.GOLD), full)  # the halo, at least
 
     def test_same_seed_and_feed_give_the_same_frames(self):
         def film(seed):
@@ -225,6 +234,20 @@ class SceneTest(unittest.TestCase):
 
         self.assertEqual(film(3), film(3))
         self.assertNotEqual(film(3), film(4))
+
+    def px(self, x, y):
+        o = (y * sc.W + x) * 2
+        return bytes(self.screen.buf[o : o + 2])
+
+    def test_the_halo_and_the_plates_of_working_agents_are_gold(self):
+        gold, ink = sc._rgb565(*sc.GOLD), sc._rgb565(*self.art.colors["ink"])
+        self.run_to(feed(Iris="working"), 20)
+        bx, by, _ = self.art.frames["body"]
+        self.assertEqual(self.px(bx + 4 + self.scene.offset[0], by + self.scene.offset[1]), gold)  # the halo
+        x, _, y = self.scene.plates["Iris"]
+        self.assertEqual(self.px(x, y + 1), gold)  # lit: Iris works
+        x, w, y = self.scene.plates["Atlas"]
+        self.assertEqual(self.px(x + w // 2, y + 5), ink)  # dim, its name in ink: Atlas is idle
 
     def test_an_agent_starting_wakes_the_pet_and_lights_its_plate(self):
         self.run_to(feed(), 10)
