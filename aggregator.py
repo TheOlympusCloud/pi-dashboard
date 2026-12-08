@@ -8,8 +8,8 @@ times of both, and counts of its runs are served; instructions, MCP config, run 
 everything else stay in this process. Point it at another Multica instance with those three variables.
 
 Printer: with AGG_PRINTER_URL, the Printer page comes from Moonraker (Klipper, and AFC for the filament lanes), read
-with GETs only. Its camera's snapshots are served to the Pi as halftone frames, GET /camera.pgm, while the Pi asks
-for them; that needs Pillow, without it the page has no camera.
+with GETs only. Its camera's snapshots are served to the Pi in colour, GET /camera.rgb565, while the Pi asks for
+them; that needs Pillow, without it the page has no camera.
 
 Spools: with AGG_SPOOLMAN_URL, a Spools page lists the spools Spoolman holds (not archived), read with GETs only.
 
@@ -68,7 +68,6 @@ MAX_LANES = 8
 CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
 CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
-BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]  # the Agents art's 4x4 ordered dither
 MAX_SPOOLS = 100
 # ProxMenux Monitor reads: path -> (seconds between reads, 0: every poll; seconds a reply is kept while reads fail;
 # the page's sections it feeds, dropped once it is older than that). /api/storage runs smartctl and upsc in
@@ -401,7 +400,7 @@ def printer_refresh(feed, static, get, url, camera):
         except Exception:  # noqa: BLE001 - looked up again next poll
             camera.url = None
         if camera.url:
-            page["camera"] = "camera.pgm"
+            page["camera"] = "camera.rgb565"
     elif not page and ("printer" not in feed or feed["printer_failures"] >= PRINTER_STALE_POLLS):
         page = {"state": "offline"}
         if camera is not None:
@@ -745,34 +744,24 @@ def spools_refresh(feed, static, get):
     return error
 
 
-@functools.lru_cache(maxsize=2)
-def _screen(w, h):
-    """The ordered dither's thresholds over a w x h area, as a Pillow image."""
-    from PIL import Image
-
-    img = Image.new("L", (w, h))
-    img.putdata([(BAYER[y % 4][x % 4] * 2 + 1) * 8 for y in range(h) for x in range(w)])
-    return img
-
-
-def halftone(jpeg, size=CAMERA):
-    """A JPEG snapshot -> binary PGM of size: grey, equalised (the chamber is dark), then the 4x4 ordered dither
-    of the Agents art. A byte a pixel, 1 ink (the light colour) or 0 paper, so the Pi colours a line with two
-    bytes.translate calls instead of a Python loop (23 ms a frame on the B+)."""
-    from PIL import Image, ImageChops, ImageOps  # only the camera needs Pillow
+def colour_frame(jpeg, size=CAMERA):
+    """A JPEG snapshot -> the camera area in colour, as the PiTFT takes it: RGB565, low byte first, so the Pi copies
+    its lines to the screen as they are."""
+    from PIL import Image, ImageChops  # only the camera needs Pillow
 
     img = Image.open(io.BytesIO(jpeg))
     if img.width * img.height > 4096 * 4096:
         raise ValueError(f"snapshot of {img.width}x{img.height} is too large")
-    img.draft("L", size)  # libjpeg decodes at 1/2, 1/4 or 1/8 straight to grey: a quarter of the full decode's CPU
-    # nearest: 2 ms instead of bilinear's 13 on the B+, and the same picture once dithered
-    grey = ImageOps.equalize(img.convert("L").resize(size, Image.NEAREST))
-    ink = ImageChops.subtract(grey, _screen(*size)).point(lambda v: 1 if v else 0)
-    return b"P5\n%d %d\n1\n" % size + ink.tobytes()
+    img.draft("RGB", size)  # libjpeg decodes at 1/2, 1/4 or 1/8 of the size: a quarter of the full decode's CPU
+    r, g, b = img.convert("RGB").resize(size, Image.NEAREST).split()  # 20 ms less than bilinear, same at this size
+    # RGB565 is rrrrrggg gggbbbbb: its low byte holds the low 3 bits of green and blue, its high one red and the rest
+    low = ImageChops.add(g.point(lambda v: (v >> 2 & 7) << 5), b.point(lambda v: v >> 3))
+    high = ImageChops.add(r.point(lambda v: v >> 3 << 3), g.point(lambda v: v >> 5))
+    return Image.merge("LA", (low, high)).tobytes()
 
 
 class Camera:
-    """The printer's camera as halftone frames for the Pi, grabbed only while the Pi asks for them.
+    """The printer's camera as frames for the Pi, grabbed only while the Pi asks for them.
 
     frame() answers the Pi: the last frame while it is fresh, and it asks for the next one; grab(), on the camera's
     own thread, takes a snapshot when one was asked for. So the Pi gets a frame at once, the frame rate follows its
@@ -786,20 +775,20 @@ class Camera:
 
     def frame(self):
         self.wanted.set()
-        at, pgm = self.last
-        return pgm if self.clock() - at <= CAMERA_FRESH else None
+        at, shot = self.last
+        return shot if self.clock() - at <= CAMERA_FRESH else None
 
     def grab(self):
         """Takes one snapshot if one was asked for since the last; returns whether it did."""
         if not self.wanted.is_set():
             return False
         self.wanted.clear()
-        url, pgm, self.error = self.url, None, None
+        url, shot, self.error = self.url, None, None
         try:
-            pgm = halftone(http_get(url, 3, MAX_SNAPSHOT)) if url else None
+            shot = colour_frame(http_get(url, 3, MAX_SNAPSHOT)) if url else None
         except Exception as e:  # noqa: BLE001 - no frame rather than an old one
             self.error = e
-        self.last = (self.clock(), pgm)
+        self.last = (self.clock(), shot)
         return True
 
     def run(self):
@@ -818,8 +807,8 @@ def make_server(host, port, feed):
             path, camera = self.path.split("?")[0], feed.get("camera")
             if path == "/dashboard.json":
                 body, kind = feed["body"], "application/json"
-            elif path == "/camera.pgm" and camera:
-                body, kind = camera.frame(), "image/x-portable-graymap"
+            elif path == "/camera.rgb565" and camera:
+                body, kind = camera.frame(), "application/octet-stream"
                 if body is None:
                     self.send_error(503)  # no fresh frame yet: one is being grabbed
                     return

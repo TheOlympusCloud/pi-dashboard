@@ -494,7 +494,7 @@ class PrinterRefreshTest(unittest.TestCase):
         self.assertIsNone(a.printer_refresh(feed, static, FakeMoonraker(), "http://10.4.7.1", camera))
         pages = json.loads(feed["body"])["pages"]
         self.assertEqual([p["title"] for p in pages], ["Lab", "Agents", "Printer"])
-        self.assertEqual(pages[2]["printer"]["camera"], "camera.pgm")
+        self.assertEqual(pages[2]["printer"]["camera"], "camera.rgb565")
         self.assertEqual(camera.url, "http://10.4.7.1:8080/snapshot")
 
     def test_a_relative_snapshot_url_is_joined_to_the_printer(self):
@@ -590,33 +590,30 @@ class MoonrakerHttpTest(unittest.TestCase):
 
 
 def jpeg(w=864, h=480):
-    """A grey ramp from black on the left to white on the right."""
+    """A snapshot, red on the left half and blue on the right."""
     from PIL import Image
 
-    img = Image.new("L", (w, h))
-    img.putdata([x * 255 // (w - 1) for _ in range(h) for x in range(w)])
+    img = Image.new("RGB", (w, h), (0, 0, 255))
+    img.paste((255, 0, 0), (0, 0, w // 2, h))
     out = io.BytesIO()
-    img.convert("RGB").save(out, "JPEG", quality=90)
+    img.save(out, "JPEG", quality=90)
     return out.getvalue()
 
 
-def ink_per_column(pgm, w, h):
-    raster = pgm[len(b"P5\n%d %d\n1\n" % (w, h)) :]
-    return [sum(raster[x::w]) for x in range(w)]
+def rgb_at(frame, x, y):
+    """The (r, g, b) of a camera frame's pixel, back from RGB565 to 0-255."""
+    v = int.from_bytes(frame[(y * a.CAMERA[0] + x) * 2 :][:2], "little")
+    return (v >> 11) * 255 // 31, (v >> 5 & 63) * 255 // 63, (v & 31) * 255 // 31
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
 class CameraTest(unittest.TestCase):
-    def test_a_snapshot_becomes_a_halftone_of_the_camera_area(self):
-        pgm = a.halftone(jpeg())
+    def test_a_snapshot_becomes_the_camera_area_in_colour(self):
+        frame = a.colour_frame(jpeg())
         w, h = a.CAMERA
-        self.assertTrue(pgm.startswith(b"P5\n%d %d\n1\n" % (w, h)))  # a byte a pixel: 1 ink, 0 paper
-        self.assertEqual(len(pgm), len(b"P5\n%d %d\n1\n" % (w, h)) + w * h)
-        self.assertLessEqual(set(pgm[-w * h :]), {0, 1})
-        ink = ink_per_column(pgm, w, h)
-        self.assertLess(sum(ink[:40]), sum(ink[140:180]))  # more ink (the light colour) where the picture is light
-        self.assertLess(sum(ink[140:180]), sum(ink[-40:]))
-        self.assertTrue(0 < sum(ink[140:180]) < 40 * h)  # mid-grey is a dot pattern, not solid
+        self.assertEqual(len(frame), w * h * 2)  # RGB565, as the screen takes it
+        for x, want in ((20, (255, 0, 0)), (w - 20, (0, 0, 255))):
+            self.assertTrue(all(abs(c - e) <= 24 for c, e in zip(rgb_at(frame, x, h // 2), want)), (x, want))
 
     def test_frames_are_grabbed_only_when_asked_and_served_only_while_fresh(self):
         srv = FakeMoonrakerServer(jpeg())
@@ -626,7 +623,7 @@ class CameraTest(unittest.TestCase):
             self.assertIsNone(camera.frame())  # nothing yet; this asks for one
             self.assertTrue(camera.grab())
             self.assertFalse(camera.grab())  # nobody asked since
-            self.assertTrue(camera.frame().startswith(b"P5\n"))
+            self.assertEqual(len(camera.frame()), a.CAMERA[0] * a.CAMERA[1] * 2)
             clock[0] += a.CAMERA_FRESH + 1
             self.assertIsNone(camera.frame())  # too old to look live
             srv.close()
@@ -643,12 +640,12 @@ class CameraTest(unittest.TestCase):
         feed = {"body": b"{}", "camera": camera}
         agg = a.make_server("127.0.0.1", 0, feed)
         threading.Thread(target=agg.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{agg.server_address[1]}/camera.pgm"
+        url = f"http://127.0.0.1:{agg.server_address[1]}/camera.rgb565"
         try:
             with self.assertRaises(ValueError):
                 d.fetch(url, 2)  # 503: no frame yet, one is grabbed now
             camera.grab()
-            self.assertTrue(d.fetch(url, 2).startswith(b"P5\n320 180\n1\n"))
+            self.assertEqual(len(d.fetch(url, 2, 1 << 17)), 320 * 180 * 2)
         finally:
             agg.shutdown()
             agg.server_close()
@@ -659,7 +656,7 @@ class CameraTest(unittest.TestCase):
         threading.Thread(target=agg.serve_forever, daemon=True).start()
         try:
             with self.assertRaises(ValueError):
-                d.fetch(f"http://127.0.0.1:{agg.server_address[1]}/camera.pgm", 2)
+                d.fetch(f"http://127.0.0.1:{agg.server_address[1]}/camera.rgb565", 2)
         finally:
             agg.shutdown()
             agg.server_close()

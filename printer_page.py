@@ -1,4 +1,4 @@
-"""The Printer page (the printer's camera as a 1-bit halftone, the print, the temperatures and the filament lanes)
+"""The Printer page (the printer's camera in colour, the print, the temperatures and the filament lanes)
 and the Spools page (the spools Spoolman holds).
 
 The aggregator reads the printer, its camera and Spoolman (README: Printer page, Spools page). This module checks
@@ -120,14 +120,12 @@ def parse_spools(raw):
     )
 
 
-def camera_rows(pgm):
-    """A camera frame (binary PGM of the camera's size, 0 paper, anything else ink) -> its lines as bytes; raises
-    on anything else."""
-    head = re.match(rb"P5\s+(\d+)\s+(\d+)\s+\d+\s", pgm)
+def camera_rows(frame):
+    """A camera frame (the camera area in RGB565, low byte first) -> its lines; raises on anything else."""
     w, h = CAMERA[2:]
-    if not head or (int(head[1]), int(head[2])) != (w, h) or len(pgm) - head.end() != w * h:
+    if len(frame) != w * h * 2:
         raise ValueError("not a camera frame")
-    return [pgm[o : o + w] for o in range(head.end(), len(pgm), w)]
+    return [frame[o : o + 2 * w] for o in range(0, len(frame), 2 * w)]
 
 
 def spool_centre(i):
@@ -234,11 +232,6 @@ class PrinterPage(Page):
     """draw(printer, frame, now) repaints what changed and returns the flushed band; frame is the camera's
     (lines, monotonic time it arrived) or None. reset() makes the next draw paint everything."""
 
-    def __init__(self, screen, big, small, tiny):
-        super().__init__(screen, big, small, tiny)
-        # camera pixel (0 paper, else ink) -> the low and the high byte of its RGB565 colour
-        self.lo, self.hi = (bytes([self.paper[k]] + [self.ink[k]] * 255) for k in (0, 1))
-
     def reset(self):
         self.drawn, self.shown = {}, None  # part -> what it shows; the camera lines on screen
 
@@ -289,8 +282,7 @@ class PrinterPage(Page):
         changed = [y for y in range(ch) if rows[y] != shown[y]]
         for y in changed:
             o = y * W * 2
-            buf[o : o + cw * 2 : 2] = rows[y].translate(self.lo)
-            buf[o + 1 : o + cw * 2 : 2] = rows[y].translate(self.hi)
+            buf[o : o + cw * 2] = rows[y]
             shown[y] = rows[y]
         return [changed[0], changed[-1] + 1] if changed else []
 

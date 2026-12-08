@@ -34,7 +34,7 @@ A page with `agents` (see the contract) is drawn as a fullscreen animated scene:
 
 A page with `printer` (see the contract) shows a 3D printer that runs Klipper and Moonraker (here the Elegoo Centauri Carbon with OpenCentauri), its camera and its filament lanes (a CANVAS, through AFC). `printer_page.py` draws it in the Agents scene's ink and paper, with gold for what matters most: the state, the progress, the heaters that are on and the loaded lane.
 
-- **Camera** (top left, 320x180): the printer's camera as a halftone with the Agents art's 4x4 ordered dither. While the page is shown, the client fetches a frame every `DASH_CAMERA` seconds (0.5 by default, see "Measured on the B+") from next to the feed, and repaints only the lines that changed. Without a frame from the last 3 s, the area says why instead of keeping an old picture: `no picture`, `no camera` or `printer offline`.
+- **Camera** (top left, 320x180): the printer's camera in colour, as it is. While the page is shown, the client fetches a frame every `DASH_CAMERA` seconds (0.5 by default, see "Measured on the B+") from next to the feed, and repaints only the lines that changed. Without a frame from the last 3 s, the area says why instead of keeping an old picture: `no picture`, `no camera` or `printer offline`.
 - **Print** (right): the state in a badge (`PRINTING`, `PAUSED`, `DONE`, `CANCELLED`, `READY`, `STARTING`, `ERROR`, `OFFLINE`), the file name in two lines, the progress in per cent and as a bar, the time printed, the time left and the layer. In error, Klipper's message.
 - **Temperatures** (middle band): nozzle, bed and chamber, with the target while a heater is on (then in gold).
 - **Lanes** (bottom): per lane a spool in the filament's colour (dark colours get a halftone dot so a black spool still shows on black), the material, the grams left, the filament's name and its status. The loaded lane is framed in gold and marked `LOADED`.
@@ -114,7 +114,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].spoolman.state` | no | `ok`, or `offline` (then no spools are shown) |
 | `pages[].spoolman.spools[]` | no | `material`, `vendor`, `name`, `color` (`#rrggbb`), `grams` left and `initial` grams when full (100 at most, 24 a screen) |
 | `pages[].spoolman.spools[].id`, `.used`, `.length`, `.nozzle`, `.bed`, `.diameter`, `.density`, `.location`, `.last_used` | no | for a spool's details: Spoolman's id, grams used, metres left, nozzle and bed °C, mm, g/cm³, where it is, Unix time it was last used |
-| `pages[].printer.camera` | no | a file name next to the feed (`camera.pgm`) that serves the camera's frames: binary PGM, 320x180, a byte a pixel, 0 paper and 1 ink |
+| `pages[].printer.camera` | no | a file name next to the feed (`camera.rgb565`) that serves the camera's frames: 320x180 pixels of RGB565, low byte first, as the screen takes them (115,200 bytes) |
 
 ```json
 {"title": "Agents", "agents": [{"name": "Iris", "status": "working", "issue": "OLYMPUS-1", "title": "Enclosure"}, {"name": "Talos", "status": "idle"}]}
@@ -124,7 +124,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 {"title": "Printer", "printer": {"state": "printing", "file": "benchy", "progress": 0.42, "elapsed": 2520, "left": 3480,
   "layer": 43, "layers": 102, "temps": [{"name": "nozzle", "now": 210, "target": 210}, {"name": "chamber", "now": 31}],
   "lanes": [{"material": "PLA", "color": "#000000", "grams": 644, "name": "Matte Black", "status": "Ready", "loaded": true}],
-  "camera": "camera.pgm"}}
+  "camera": "camera.rgb565"}}
 ```
 
 The aggregator decides everything shown: which services, how values are formatted, and when something counts as `warn`. So the Pi never needs a change when a page changes. Tokens stay on the aggregator.
@@ -177,7 +177,7 @@ With `AGG_PRINTER_URL` set to the printer's Moonraker in `~/pi-dashboard/aggrega
 
 The Printer page comes from the aggregator, which needs its Multica token before it starts (see "On the Pi itself"). Until then the Pi reads the mock feed, whose Printer page is a made-up print.
 
-The camera is the first enabled webcam Moonraker lists (`/server/webcams/list`), looked up again after the printer was offline. `GET /camera.pgm` answers at once with the latest frame, or 503 when there is none from the last 2 s, and asks for the next one: snapshots are taken only while the Pi asks for them, so the camera costs nothing while the Printer page is not shown. A frame is the snapshot decoded by libjpeg at half size straight to grey, scaled to 320x180, equalised (the chamber is dark), then dithered with the Agents art's 4x4 matrix. It is sent as a byte a pixel so the Pi colours a line with `bytes.translate`; at a bit a pixel, unpacking the bits in Python cost the B+ 23 ms a frame.
+The camera is the first enabled webcam Moonraker lists (`/server/webcams/list`), looked up again after the printer was offline. `GET /camera.rgb565` answers at once with the latest frame, or 503 when there is none from the last 2 s, and asks for the next one: snapshots are taken only while the Pi asks for them, so the camera costs nothing while the Printer page is not shown. A frame is the snapshot decoded by libjpeg at half size, scaled to 320x180 and packed as RGB565 by Pillow, so the Pi copies its lines to the screen as they are.
 
 The camera needs Pillow. The installer puts it in a venv of the aggregator's own, `~/pi-dashboard/venv`, without root, and the aggregator runs on that venv's Python. Without Pillow, the page has no camera. The dashboard itself stays standard library only.
 
@@ -235,17 +235,14 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 
 The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
 
-With the Printer page and its camera (a separate dashboard and aggregator on the B+, 60 s windows, the printer printing; CPU from `/proc/<pid>/stat`, so every thread counts; "whole Pi" from `/proc/stat`, so it includes the kernel sending the lines over SPI and the running aggregator's polls):
+With the Printer page and its camera in colour (a separate dashboard and aggregator on the B+, 60 s windows, the printer printing; CPU from `/proc/<pid>/stat`, so every thread counts; "whole Pi" from `/proc/stat`, so it includes the kernel sending the lines over SPI and the running aggregator's polls; measured on 2026-12-08):
 
 | Camera (`DASH_CAMERA`) | Frames shown | Dashboard CPU | Aggregator CPU | Whole Pi busy | Lines sent |
 |---|---|---|---|---|---|
-| off | 0 | 1.2 % | 0.5 % | 3.6 % | 31 /s |
-| every 1 s | 1 /s | 3.4 % | 8.2 % | 14.0 % | 202 /s |
-| every 0.5 s (the default) | 2 /s | 6.2 % | 16.1 % | 26.6 % | 387 /s |
-| every 0.33 s | 2.9 /s | 9.8 % | 23.8 % | 39.4 % | 550 /s |
-| every 0.25 s | 3.7 /s | 11.6 % | 31.0 % | 49.3 % | 700 /s |
+| every 1 s | 1 /s | 2.1 % | 11.8 % | 20.6 % | 195 /s |
+| every 0.5 s (the default) | 2 /s | 3.5 % | 23.3 % | 36.2 % | 377 /s |
 
-A frame costs the aggregator about 80 ms of CPU: the snapshot over HTTP 19 ms, the JPEG decode at half size 30 ms, scaling 2 ms, equalising 7 ms, the dither 11 ms. It costs the dashboard 25 to 30 ms: the fetch 7 ms, the checks 3 ms, drawing 19 ms. A snapshot, its conversion and the draw take about 250 ms, so the B+ tops out near 4 frames a second, at half its CPU. The default of 2 a second keeps the camera at about a quarter of the CPU, while the page is shown only. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
+A frame costs the aggregator about 110 ms of CPU: the snapshot over HTTP about 19 ms and its conversion 92 ms (decoding the JPEG in colour at half size, scaling, packing into RGB565; bilinear scaling would add 20 ms for no visible difference). The dashboard only copies the lines that changed. The earlier halftone frames cost about a third less (26.6 % of the Pi at 2 a second), at the price of the colours. While the Printer page is not shown, the camera costs nothing. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
 
 The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 

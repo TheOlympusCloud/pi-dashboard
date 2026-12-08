@@ -159,8 +159,8 @@ def fetch(url, timeout, limit=1 << 16):
     host, _, port = hostport.partition(":")
     with socket.create_connection((host, int(port or 80)), timeout) as s:
         s.sendall(f"GET /{path} HTTP/1.0\r\nHost: {hostport}\r\n\r\n".encode())
-        raw = b""
-        while chunk := s.recv(4096):
+        raw = bytearray()  # a camera frame is 115 kB: appending to bytes would copy it over and over
+        while chunk := s.recv(65536):
             raw += chunk
             if len(raw) > limit:
                 raise ValueError("response too large")
@@ -345,10 +345,10 @@ class Dashboard:
         p = self.printer()
         return f"{feed_url.rpartition('/')[0]}/{p.camera}" if p and p.camera and p.state != "offline" else None
 
-    def set_camera(self, pgm, now):
+    def set_camera(self, frame, now):
         """A camera frame from the aggregator; a broken one keeps the last, which then goes stale."""
         try:
-            self.frame = printer_page.camera_rows(pgm), now
+            self.frame = printer_page.camera_rows(frame), now
         except ValueError:
             pass
 
@@ -480,7 +480,7 @@ def main():
         if camera and now >= next_camera:
             next_camera = now + camera_every
             try:  # the aggregator answers at once with the latest frame, so this blocks swipes for ~20 ms
-                dash.set_camera(fetch(camera, 1), time.monotonic())
+                dash.set_camera(fetch(camera, 1, 1 << 17), time.monotonic())
             except Exception:  # noqa: BLE001, S110 - no new frame: the picture goes stale and the page says so
                 pass
         dash.draw(time.monotonic())

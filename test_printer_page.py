@@ -25,7 +25,7 @@ PRINTING = {
         {"material": "PETG", "color": "#FFFFFF", "grams": 1000, "name": "White", "status": "Ready"},
         {"material": "", "status": "Empty"},
     ],
-    "camera": "camera.pgm",
+    "camera": "camera.rgb565",
 }
 
 
@@ -35,10 +35,10 @@ def fonts():
 
 
 def frame(rows=None):
-    """A camera frame as the aggregator serves it, a PGM of 0 (paper) and 1 (ink): rows of CW-bit ints, leftmost
-    pixel in the top bit, all paper by default."""
+    """A camera frame as the aggregator serves it, RGB565: rows of CW-bit ints, leftmost pixel in the top bit, a set
+    bit ink and a clear one paper; all paper by default."""
     rows = rows or [0] * CH
-    return b"P5\n%d %d\n1\n" % (CW, CH) + b"".join(bytes(r >> (CW - 1 - x) & 1 for x in range(CW)) for r in rows)
+    return b"".join(b"".join(INK if r >> (CW - 1 - x) & 1 else PAPER for x in range(CW)) for r in rows)
 
 
 def px(screen, x, y):
@@ -53,7 +53,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(p.temps[2], ("chamber", 31, None))
         self.assertEqual(p.lanes[1], ("PLA", (255, 0, 0), 254, "Red", "In Tool", True))
         self.assertEqual(p.lanes[3], ("", None, None, "", "Empty", False))
-        self.assertEqual(p.camera, "camera.pgm")
+        self.assertEqual(p.camera, "camera.rgb565")
 
     def test_missing_and_bad_values_are_unknown_and_long_ones_are_cut(self):
         p = pp.parse(
@@ -90,7 +90,7 @@ class ParseTest(unittest.TestCase):
 
     def test_camera_frames_must_be_the_camera_area(self):
         self.assertEqual(len(pp.camera_rows(frame())), CH)
-        for bad in (b"", b"P5\n8 8\n1\n" + bytes(64), frame()[:-1], b"P4\n320 180\n" + bytes(CW * CH // 8)):
+        for bad in (b"", bytes(100), frame()[:-1], frame() + b"x"):
             with self.assertRaises(ValueError):
                 pp.camera_rows(bad)
 
@@ -173,12 +173,12 @@ class DashboardPrinterTest(unittest.TestCase):
         self.assertIsNone(self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
         self.dash.swipe((300, 100), (100, 100))
         self.assertEqual(
-            self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"), "http://127.0.0.1:8080/camera.pgm"
+            self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"), "http://127.0.0.1:8080/camera.rgb565"
         )
         self.assertEqual(
-            self.dash.camera_url("file:///home/admin/mock/dashboard.json"), "file:///home/admin/mock/camera.pgm"
+            self.dash.camera_url("file:///home/admin/mock/dashboard.json"), "file:///home/admin/mock/camera.rgb565"
         )
-        self.dash.set_data([self.pages[0], ("Printer", (), pp.Printer("offline", camera="camera.pgm"))], 1)
+        self.dash.set_data([self.pages[0], ("Printer", (), pp.Printer("offline", camera="camera.rgb565"))], 1)
         self.assertIsNone(self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
 
     def test_the_printer_page_draws_the_camera_and_rows_come_back_whole(self):
