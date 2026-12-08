@@ -1106,6 +1106,18 @@ class LabPageTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.page(FakePmx(**{"/api/system": PermissionError("GET /api/system: HTTP 401")}))
 
+    def test_emoji_the_screen_fonts_lack_are_left_out(self):
+        notes = {
+            "history": [
+                {"severity": "WARNING", "title": "\U0001f6a8 apollo: Authentication failure", "sent_at": ""},
+                {"severity": "WARNING", "title": "\u26a0\ufe0f apollo: LXC rootfs near full", "sent_at": ""},
+            ]
+        }
+        got = self.page(FakePmx(**{"/api/notifications/history?limit=10": notes}))
+        self.assertEqual(
+            [n["title"] for n in got["notes"]], ["apollo: Authentication failure", "apollo: LXC rootfs near full"]
+        )
+
     def test_odd_values_are_dropped_not_served(self):
         vms = [{"vmid": "x"}, "junk", {"vmid": 7, "name": "n" * 99, "type": "lxc", "cpu": "lots", "status": None}]
         got = self.page(FakePmx(**{"/api/vms": vms, "/api/storage": {"disks": ["junk", {"temperature": 0}]}}))

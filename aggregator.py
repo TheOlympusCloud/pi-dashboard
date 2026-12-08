@@ -311,8 +311,11 @@ def _number(v):
     return v if ok else None
 
 
+EMOJI = re.compile("[\u200d\u2600-\u27bf\ufe0f\U0001f000-\U0001faff]")  # the Pi's console fonts have none
+
+
 def _text(v, limit):
-    return "" if v is None else str(v)[:limit]
+    return "" if v is None else EMOJI.sub("", str(v)).strip()[:limit]
 
 
 def printer_page(get):

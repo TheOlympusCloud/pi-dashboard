@@ -246,7 +246,10 @@ def parse(raw):
                 if label
                 else f"{_str(x.get('type'), 16)} {_str(x.get('vmid'), 8)}: {_str(x.get('status'), 60)}"
             )
-            mark = "crit" if label is None else MARKS.get(_str(x.get("severity")).upper(), "info")
+            if label is None:  # a task: failed, or ended with warnings
+                mark = "warn" if _str(x.get("status")).startswith("WARNINGS") else "crit"
+            else:
+                mark = MARKS.get(_str(x.get("severity")).upper(), "info")
             rows.append((0, text, _str(x.get(when), 11), mark, None))
     screens += _pages("ALERTS", rows)
     return Lab(state, host, tuple(screens))

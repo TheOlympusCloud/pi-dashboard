@@ -68,6 +68,14 @@ class ParseTest(unittest.TestCase):
         _, _, rows = lp.parse({"state": "ok", "disks": disks}).screens[0]
         self.assertEqual(next(row[2:4] for row in rows if row[1] == "disks"), ("1 healthy, 1 unknown", "info"))
 
+    def test_a_task_that_only_warned_is_a_warning_not_a_failure(self):
+        tasks = [
+            {"type": "vzstart", "vmid": "217", "status": "WARNINGS: 1", "end": "12-08 14:08"},
+            {"type": "qmstart", "vmid": "105", "status": "start failed", "end": "12-07 18:22"},
+        ]
+        rows = screen(lp.parse({"state": "ok", "tasks": tasks}), "ALERTS")[2]
+        self.assertEqual([row[3] for row in rows if row[1].startswith(("vzstart", "qmstart"))], ["warn", "crit"])
+
     def test_a_long_section_takes_as_many_screens_as_it_needs(self):
         page = served()
         page["guests"] = [dict(page["guests"][0], id=k) for k in range(lp.ROWS * 2 + 1)]
