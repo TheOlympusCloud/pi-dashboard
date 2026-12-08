@@ -2,13 +2,15 @@
 """Aggregator for the Pi dashboard: polls the sources and serves them as one JSON document (README: JSON contract).
 
 Multica: runs the `multica` CLI, authenticated by MULTICA_TOKEN, MULTICA_SERVER_URL and MULTICA_WORKSPACE_ID in
-this process's environment, and only ever reads (agent list, agent tasks, issue get). Of what the CLI returns,
-only each agent's name and status and its running issue's identifier and title are served; instructions,
-MCP config, comments and everything else stay in this process.
+this process's environment, and only ever reads (agent list, agent tasks, issue get). Of what the CLI returns, only
+each agent's name and status, the identifier and title of the issue it runs and of the last one it finished, the
+times of both, and counts of its runs are served; instructions, MCP config, run results, errors, comments and
+everything else stay in this process. Point it at another Multica instance with those three variables.
 
 Pages that have no source yet (Lab, Printer) come from the static file in AGG_STATIC.
 """
 
+import datetime
 import http.server
 import json
 import os
@@ -18,6 +20,7 @@ import threading
 import time
 
 MAX_TITLE = 200
+ISSUE_TTL = 600  # seconds an issue's identifier and title are reused before they are read again
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
 
 
@@ -27,20 +30,49 @@ def multica(cmd, *args):
     return json.loads(out)
 
 
-def agents_page(run):
-    """The Agents page from run(*cli_args) -> parsed JSON; builds every field by hand, so nothing else can leak."""
+def epoch(stamp):
+    """ISO 8601 time from the CLI -> Unix seconds; 0 when missing."""
+    return int(datetime.datetime.fromisoformat(stamp).timestamp()) if stamp else 0
+
+
+def agents_page(run, cache, now, midnight):
+    """The Agents page from run(*cli_args) -> parsed JSON; builds every field by hand, so nothing else can leak.
+
+    Per agent: name and status; for a working agent the issue it runs and since when; runs finished and failed
+    since midnight and runs waiting; the last issue it finished and when. Issue identifiers and titles are kept
+    in cache (issue id -> (fetched, identifier, title)) for ISSUE_TTL seconds.
+    """
+
+    def issue(issue_id):
+        hit = cache.get(issue_id)
+        if not hit or now - hit[0] > ISSUE_TTL:
+            got = run("issue", "get", issue_id)
+            hit = cache[issue_id] = (now, str(got["identifier"]), str(got["title"])[:MAX_TITLE])
+        return hit[1:]
+
     agents = []
     for agent in run("agent", "list"):
         if agent.get("archived_at"):
             continue
         out = {"name": str(agent["name"]), "status": str(agent["status"])}
-        if out["status"] == "working":
-            tasks = run("agent", "tasks", agent["id"], "--limit", "20")
-            running = [t for t in tasks if t.get("status") == "running" and t.get("issue_id")]  # chat runs have none
-            if running:
-                issue = run("issue", "get", max(running, key=lambda t: t.get("started_at") or "")["issue_id"])
-                out["issue"], out["title"] = str(issue["identifier"]), str(issue["title"])[:MAX_TITLE]
+        tasks = run("agent", "tasks", agent["id"], "--limit", "50")
+        running = [t for t in tasks if t.get("status") == "running" and t.get("issue_id")]  # chat runs have none
+        if out["status"] == "working" and running:
+            current = max(running, key=lambda t: epoch(t.get("started_at")))
+            out["issue"], out["title"] = issue(current["issue_id"])
+            out["since"] = epoch(current.get("started_at"))
+        ended = [t for t in tasks if epoch(t.get("completed_at")) >= midnight]
+        out["done"] = sum(t.get("status") == "completed" for t in ended)
+        out["failed"] = sum(t.get("status") == "failed" for t in ended)
+        out["queued"] = sum(t.get("status") not in ("running", "completed", "failed", "cancelled") for t in tasks)
+        finished = [t for t in tasks if t.get("status") == "completed" and t.get("issue_id")]
+        if finished:
+            last = max(finished, key=lambda t: epoch(t.get("completed_at")))
+            out["last"], out["last_title"] = issue(last["issue_id"])
+            out["last_at"] = epoch(last.get("completed_at"))
         agents.append(out)
+    if len(cache) > 500:
+        cache.clear()
     return {"title": "Agents", "agents": agents}
 
 
@@ -63,8 +95,10 @@ def refresh(feed, static, run):
     unknown, so old work never looks live. Before the first good poll there are no agents, which the Pi draws as
     every agent unknown.
     """
+    today = datetime.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     try:
-        feed["agents"], feed["failures"], error = agents_page(run), 0, None
+        page = agents_page(run, feed.setdefault("issues", {}), time.time(), today.timestamp())
+        feed["agents"], feed["failures"], error = page, 0, None
     except Exception as e:  # noqa: BLE001 - any failure only means the data is getting old
         feed["failures"], error = feed.get("failures", 0) + 1, e
     page = feed.get("agents", {"title": "Agents", "agents": []})

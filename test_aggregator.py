@@ -1,3 +1,4 @@
+import datetime
 import json
 import sys
 import threading
@@ -22,15 +23,21 @@ AGENTS = [
     {"id": "a3", "name": "Old", "status": "idle", "archived_at": "2026-01-01T00:00:00Z"},
     {"id": "a4", "name": "Talos", "status": "working", "archived_at": None},
 ]
+MIDNIGHT = int(datetime.datetime(2026, 12, 7, tzinfo=datetime.UTC).timestamp())
+NOW = MIDNIGHT + 15 * 3600
 TASKS = {
     "a1": [
-        {"status": "completed", "issue_id": "i0", "started_at": "2026-12-07T12:00:00Z", "result": SECRET},
+        {"status": "completed", "issue_id": "i0", "completed_at": "2026-12-07T12:00:00Z", "result": SECRET},
+        {"status": "completed", "issue_id": "i1", "completed_at": "2026-12-06T23:00:00Z"},  # yesterday
+        {"status": "failed", "issue_id": "i1", "completed_at": "2026-12-07T09:00:00+01:00", "error": SECRET},
         {"status": "running", "issue_id": "i1", "started_at": "2026-12-07T11:00:00Z", "handoff_note": SECRET},
         {"status": "running", "issue_id": "i2", "started_at": "2026-12-07T11:30:00Z", "work_dir": SECRET},
     ],
+    "a2": [{"status": "completed", "issue_id": None, "completed_at": "2026-12-07T13:00:00Z"}],  # a chat run
     "a4": [{"status": "queued", "issue_id": "i3"}, {"status": "running", "issue_id": None, "chat_session_id": "c1"}],
 }
 ISSUES = {
+    "i0": {"identifier": "OLYMPUS-0", "title": "Done this morning", "description": SECRET},
     "i1": {"identifier": "OLYMPUS-1", "title": "Older run", "description": SECRET},
     "i2": {"identifier": "OLYMPUS-2", "title": "Build it " * 40, "description": SECRET},
 }
@@ -51,27 +58,45 @@ class FakeMultica:
         raise AssertionError(args)
 
 
+def page(run=None, cache=None, now=NOW):
+    return a.agents_page(run or FakeMultica(), {} if cache is None else cache, now, MIDNIGHT)
+
+
 class AgentsPageTest(unittest.TestCase):
-    def test_only_name_status_issue_and_title_leave(self):
-        page = a.agents_page(FakeMultica())
-        self.assertNotIn(SECRET, json.dumps(page))
+    def test_only_names_states_issues_times_and_counts_leave(self):
+        got = page()
+        self.assertNotIn(SECRET, json.dumps(got))
         self.assertEqual(
-            page,
+            got,
             {
                 "title": "Agents",
                 "agents": [
-                    {"name": "Daedalus", "status": "working", "issue": "OLYMPUS-2", "title": ("Build it " * 40)[:200]},
-                    {"name": "Atlas", "status": "idle"},
-                    {"name": "Talos", "status": "working"},
+                    {
+                        "name": "Daedalus",
+                        "status": "working",
+                        "issue": "OLYMPUS-2",
+                        "title": ("Build it " * 40)[:200],
+                        "since": MIDNIGHT + 11 * 3600 + 1800,
+                        "done": 1,
+                        "failed": 1,
+                        "queued": 0,
+                        "last": "OLYMPUS-0",
+                        "last_title": "Done this morning",
+                        "last_at": MIDNIGHT + 12 * 3600,
+                    },
+                    {"name": "Atlas", "status": "idle", "done": 1, "failed": 0, "queued": 0},
+                    {"name": "Talos", "status": "working", "done": 0, "failed": 0, "queued": 1},
                 ],
             },
         )
 
-    def test_only_working_agents_cost_lookups(self):
-        run = FakeMultica()
-        a.agents_page(run)
-        self.assertEqual([c[:2] for c in run.calls].count(("agent", "tasks")), 2)
-        self.assertEqual(run.calls[-1], ("agent", "tasks", "a4", "--limit", "20"))
+    def test_issues_are_looked_up_once_and_refreshed_after_ten_minutes(self):
+        run, cache = FakeMultica(), {}
+        page(run, cache)
+        page(run, cache, NOW + 60)
+        self.assertEqual([c[:2] for c in run.calls].count(("issue", "get")), 2)  # OLYMPUS-2 and OLYMPUS-0
+        page(run, cache, NOW + 601)
+        self.assertEqual([c[:2] for c in run.calls].count(("issue", "get")), 4)
 
 
 class DocumentTest(unittest.TestCase):
