@@ -674,32 +674,52 @@ def spool(id_, vendor, name, material, color, grams, **more):
         "vendor": {"name": vendor, "extra": {"k": SECRET}},
         "weight": 1000.0,
     }
-    filament |= {"color_hex": color, "price": 10.0, "extra": {"orca_settings": SECRET}}
-    return {
-        "id": id_,
-        "filament": filament,
-        "remaining_weight": grams,
-        "initial_weight": 1000.0,
-        "comment": SECRET,
-    } | more
+    filament |= {"color_hex": color, "price": 10.0, "extra": {"orca_settings": SECRET}, "comment": SECRET}
+    filament |= {"diameter": 1.75, "density": 1.24, "settings_extruder_temp": 210, "settings_bed_temp": 55}
+    raw = {"id": id_, "filament": filament, "remaining_weight": grams, "initial_weight": 1000.0, "comment": SECRET}
+    return raw | {"used_weight": 100.0, "remaining_length": 216970.4, "lot_nr": SECRET, "location": None} | more
 
 
 SPOOLMAN = [
     spool(1, "SUNLU", "Black", "PETG", "000000", 84.4),
     spool(2, "Geeetech", "Marble", "PLA", "B0B0B0", 686.0, location="Shelf"),
     spool(7, "ELEGOO", "Pro Silver", "PLA", "666666CC", 1000.0),  # RGBA
-    spool(19, "Kingroon", "Black", "PLA", "000000", 254.3),
+    spool(
+        19, "Kingroon", "Black", "PLA", "000000", 254.3, location="Centauri Carbon 1", last_used="2026-12-08T11:16:17Z"
+    ),
     spool(18, "Kingroon", "Black", "PLA", "000000", 239.0),
 ]
 
 
+CARD = ("material", "vendor", "name", "color", "grams", "initial")  # what a spool's card shows
+
+
 class SpoolsPageTest(unittest.TestCase):
+    def test_each_spool_carries_the_details_its_popup_shows(self):
+        spools = {s["id"]: s for s in a.spools_page(SPOOLMAN)["spools"]}
+        self.assertEqual(
+            {k: v for k, v in spools[19].items() if k not in CARD},
+            {
+                "id": 19,
+                "used": 100,
+                "length": 217,  # metres left
+                "nozzle": 210,
+                "bed": 55,
+                "diameter": 1.75,
+                "density": 1.24,
+                "location": "Centauri Carbon 1",
+                "last_used": int(datetime.datetime(2026, 12, 8, 11, 16, 17, tzinfo=datetime.UTC).timestamp()),
+            },
+        )
+        self.assertNotIn("location", spools[1])
+        self.assertNotIn("last_used", spools[1])
+
     def test_spools_are_served_by_material_and_filament_with_what_the_page_shows(self):
         got = a.spools_page(SPOOLMAN)
         self.assertNotIn(SECRET, json.dumps(got))
         self.assertEqual(got["state"], "ok")
         self.assertEqual(
-            got["spools"],
+            [{k: s[k] for k in CARD if k in s} for s in got["spools"]],
             [
                 {
                     "material": "PETG",
@@ -751,6 +771,7 @@ class SpoolsPageTest(unittest.TestCase):
         bad["filament"]["vendor"] = None
         archived = spool(5, "X", "Old", "PLA", "FFFFFF", 10.0, archived=True)
         got = a.spools_page([multi, bad, archived, "not a spool"])["spools"]
+        got = [{k: s[k] for k in CARD if k in s} for s in got]
         self.assertEqual(got[0], {"material": "", "vendor": "", "name": "", "initial": 0})
         self.assertEqual(
             got[1], {"material": "PLA", "vendor": "X", "name": "Rainbow", "color": "#FF0000", "initial": 1000}

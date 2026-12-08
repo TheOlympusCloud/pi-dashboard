@@ -13,6 +13,7 @@ import collections
 import math
 import re
 import textwrap
+import time
 
 from agents_scene import GOLD, took
 
@@ -37,8 +38,15 @@ Printer = collections.namedtuple(
 Temp = collections.namedtuple("Temp", "name now target")  # degrees C; target None for a sensor
 Lane = collections.namedtuple("Lane", "material color grams name status loaded")  # color: (r, g, b) or None
 Spools = collections.namedtuple("Spools", "state spools")
-Spool = collections.namedtuple("Spool", "material vendor name color grams initial")
+Spool = collections.namedtuple(
+    "Spool",
+    "material vendor name color grams initial id used length nozzle bed diameter density location last_used",
+    defaults=(None,) * 7 + ("", None),
+)
 GRID_Y, CARD_W, CARD_H, COLS, CARDS, CARD_BAR = 24, 120, 49, 4, 24, 76  # the Spools page: 4 x 6 cards
+POPUP = (0, GRID_Y, 2 * CARD_W, H - GRID_Y)  # a spool's details, over the left half of the cards
+POPUP_SPOOL = (POPUP[0] + 12 + SPOOL_R, POPUP[1] + 12 + SPOOL_R)
+POPUP_S = 30  # seconds a spool's details stay open
 MAX_SPOOLS = 100
 
 
@@ -98,6 +106,14 @@ def parse_spools(raw):
                 *(str(sp.get(k, ""))[:n] for k, n in (("material", 16), ("vendor", 24), ("name", 40))),
                 _color(sp.get("color")),
                 *(_whole(sp.get(k), MAX_COUNT) for k in ("grams", "initial")),
+                _whole(sp.get("id"), 1 << 40),
+                *(_whole(sp.get(k), MAX_COUNT) for k in ("used", "length", "nozzle", "bed")),
+                *(
+                    None if _number(sp.get(k)) is None else round(min(max(sp[k], 0), 99), 2)
+                    for k in ("diameter", "density")
+                ),
+                str(sp.get("location", ""))[:40],
+                _whole(sp.get("last_used"), 1 << 40),
             )
             for sp in list(raw.get("spools") or ())[:MAX_SPOOLS]
         ),
@@ -130,6 +146,18 @@ def card_spool(i):
 def card_bar(i):
     x, y = _card(i)
     return x + 38, y + 45
+
+
+def _cards(sp):
+    """The spools that get a card; with more than fit, the last card counts the rest instead."""
+    return sp.spools[: CARDS - 1] if len(sp.spools) > CARDS else sp.spools
+
+
+def _date(t):
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(t))
+    except (OverflowError, OSError, ValueError):
+        return "?"
 
 
 def _rgb565(r, g, b):
@@ -323,12 +351,39 @@ class PrinterPage(_Page):
 
 
 class SpoolsPage(_Page):
-    """draw(spools, now) paints the page when what it shows changed and returns the flushed band."""
+    """draw(spools, now) paints the page when what it shows changed and returns the flushed band. tap(spools, x, y,
+    now) on a spool's card opens its details over the left half for POPUP_S seconds; on the details, or beside the
+    cards, it closes them. wake is when open details close, else None."""
+
+    def reset(self):
+        self.drawn, self.chosen, self.until, self.wake = {}, None, 0, None
+
+    def tap(self, sp, x, y, now):
+        cards = _cards(sp)
+        i = (y - GRID_Y) // CARD_H * COLS + x // CARD_W if y >= GRID_Y else -1
+        if self.chosen and x < POPUP[0] + POPUP[2] or not 0 <= i < len(cards):
+            self.chosen = None
+        else:
+            self.chosen, self.until = (cards[i].id, i), now + POPUP_S
+
+    def _open(self, sp, now):
+        """The spool whose details are open, found by Spoolman's id so they follow it when the list changes; None
+        once it is gone or POPUP_S seconds have passed."""
+        if self.chosen and now < self.until:
+            sid, i = self.chosen
+            cards = _cards(sp)
+            one = next((c for c in cards if c.id == sid), None) if sid is not None else dict(enumerate(cards)).get(i)
+            if one:
+                return one
+        self.chosen = None
+        return None
 
     def draw(self, sp, now):
-        if self.drawn.get("page") == sp:
+        opened = self._open(sp, now)
+        self.wake = self.until if opened else None
+        if self.drawn.get("page") == (sp, opened):
             return []
-        self.drawn["page"] = sp
+        self.drawn["page"] = (sp, opened)
         s, ink, paper, f, t = self.s, self.ink, self.paper, self.small, self.tiny
         s.fill(0, 0, W, H, paper)
         ok = sp.state == "ok"
@@ -353,5 +408,45 @@ class SpoolsPage(_Page):
         if more:
             x, y = _card(CARDS - 1)
             s.text(x + 38, y + 16, f"+{more} more", f, ink, paper)
+        if opened:
+            self._details(opened)
         s.flush(0, H)
         return [(0, H)]
+
+    def _details(self, one):
+        s, f, t, ink, paper = self.s, self.small, self.tiny, self.ink, self.paper
+        x0, y0, w, h = POPUP
+        left, right = x0 + 12, x0 + w - 12
+        s.fill(x0, y0, w, h, paper)
+        self._box(x0, y0, w, h, self.gold, 2)
+        self._spool(*POPUP_SPOOL, one.color, one.grams != 0)
+        tx = POPUP_SPOOL[0] + SPOOL_R + 10
+        s.text(tx, y0 + 10, one.vendor[: (right - tx) // f.w], f, ink, paper)
+        s.text(tx, y0 + 28, one.name[: (right - tx) // f.w], f, ink, paper)
+        hexa = "#{:02X}{:02X}{:02X}".format(*one.color) if one.color else ""
+        s.text(tx, y0 + 46, f"{one.material}  {hexa}"[: (right - tx) // t.w], t, ink, paper)
+        y = y0 + 66
+        if one.grams is not None:
+            s.text(left, y, f"{one.grams} g", self.big, self.gold, paper)
+            if one.initial:
+                s.text(left + (len(str(one.grams)) + 3) * self.big.w, y + 10, f"of {one.initial} g", t, ink, paper)
+                self._dots(left, y + 28, right - left, 4)
+                s.fill(left, y + 28, (right - left) * min(one.grams, one.initial) // one.initial, 4, self.gold)
+        rows = (
+            ("length", None if one.length is None else f"{one.length} m left"),
+            ("used", None if one.used is None else f"{one.used} g"),
+            ("nozzle", None if one.nozzle is None else f"{one.nozzle}°"),
+            ("bed", None if one.bed is None else f"{one.bed}°"),
+            ("diameter", None if one.diameter is None else f"{one.diameter} mm"),
+            ("density", None if one.density is None else f"{one.density} g/cm³"),
+            ("where", one.location or None),
+            ("last used", one.last_used and _date(one.last_used)),
+            ("spool", None if one.id is None else f"#{one.id}"),
+        )
+        y += 38
+        for label, value in rows:
+            if value:
+                value = value[: (right - left - 10 * t.w) // f.w]
+                s.text(left, y + 3, label, t, ink, paper)
+                s.text(right - len(value) * f.w, y, value, f, ink, paper)
+                y += 18

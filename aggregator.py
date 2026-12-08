@@ -16,6 +16,7 @@ Spools: with AGG_SPOOLMAN_URL, a Spools page lists the spools Spoolman holds (no
 Pages that have no live source (Lab, and Printer without AGG_PRINTER_URL) come from the static file in AGG_STATIC.
 """
 
+import contextlib
 import datetime
 import functools
 import http.client
@@ -407,8 +408,10 @@ def spoolman(url):
 def spools_page(spools):
     """The Spools page's object from Spoolman's spools; builds every field by hand, so nothing else leaks.
 
-    Per spool: material, vendor, filament name, colour (the first of several), grams left and grams when full;
-    sorted by material, then filament, so spools of one filament sit together, the emptiest first.
+    Per spool: material, vendor, filament name, colour (the first of several), grams left and grams when full,
+    and for its details on the Pi: Spoolman's id, grams used, metres left, nozzle and bed temperatures, diameter,
+    density, location and when it was last used. Sorted by material, then filament, so spools of one filament sit
+    together, the emptiest first.
     """
     out = []
     for raw in spools:
@@ -429,6 +432,20 @@ def spools_page(spools):
         full = _number(raw.get("initial_weight"))
         full = _number(filament.get("weight")) if full is None else full
         one["initial"] = max(round(full or 0), 0)
+        whole = {
+            "id": raw.get("id"),
+            "used": raw.get("used_weight"),
+            "length": (_number(raw.get("remaining_length")) or 0) / 1000 if "remaining_length" in raw else None,
+            "nozzle": filament.get("settings_extruder_temp"),
+            "bed": filament.get("settings_bed_temp"),
+        }
+        one |= {k: max(round(v), 0) for k, v in whole.items() if _number(v) is not None}
+        one |= {k: round(v, 2) for k in ("diameter", "density") if (v := _number(filament.get(k))) is not None}
+        if raw.get("location"):
+            one["location"] = _text(raw["location"], 40)
+        if isinstance(raw.get("last_used"), str):
+            with contextlib.suppress(ValueError):
+                one["last_used"] = epoch(raw["last_used"])
         out.append(one)
     out.sort(key=lambda s: (s["material"].lower(), s["vendor"].lower(), s["name"].lower(), s.get("grams", 0)))
     return {"state": "ok", "spools": out[:MAX_SPOOLS]}

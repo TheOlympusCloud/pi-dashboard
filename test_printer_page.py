@@ -220,7 +220,10 @@ class SpoolsTest(unittest.TestCase):
         raw = {"state": "ok", "spools": [{"material": "P" * 40, "color": "#00ff00", "grams": -4, "initial": "x"}] * 200}
         got = pp.parse_spools(raw)
         self.assertEqual((got.state, len(got.spools)), ("ok", pp.MAX_SPOOLS))
-        self.assertEqual(got.spools[0], ("P" * 16, "", "", (0, 255, 0), 0, None))
+        self.assertEqual(got.spools[0][:6], ("P" * 16, "", "", (0, 255, 0), 0, None))
+        detail = {"id": 19, "used": 746, "length": 85, "nozzle": 210, "bed": 55, "diameter": 1.75, "density": "x"}
+        one = pp.parse_spools({"spools": [detail | {"location": "L" * 99, "last_used": 1796723116}]}).spools[0]
+        self.assertEqual(one[6:], (19, 746, 85, 210, 55, 1.75, None, "L" * 40, 1796723116))
         self.assertEqual(pp.parse_spools({"state": "offline"}), pp.Spools("offline", ()))
         ((title, items, scene),) = d.normalise({"pages": [{"title": "Spools", "spoolman": spools(2)}]})
         self.assertEqual((title, items, len(scene.spools)), ("Spools", (), 2))
@@ -266,6 +269,82 @@ class SpoolsTest(unittest.TestCase):
         self.assertEqual(dash.draw(0), [(0, d.H)])
         self.assertEqual(px(self.screen, 8, 4), GOLD)
         self.assertIsNone(dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
+
+
+def coloured(*colors):
+    """A Spools page of one spool per colour, Spoolman ids 1, 2, ..."""
+    spools = [{"id": k + 1, "material": "PLA", "color": c, "grams": 500, "initial": 1000} for k, c in enumerate(colors)]
+    return pp.parse_spools({"state": "ok", "spools": spools})
+
+
+class SpoolPopupTest(unittest.TestCase):
+    RED, BLUE = d.rgb565(255, 0, 0), d.rgb565(0, 0, 255)
+
+    def setUp(self):
+        self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
+        self.page = pp.SpoolsPage(self.screen, *fonts())
+        self.sp = coloured("#FF0000", "#0000FF", "#00FF00")
+
+    def tap_card(self, i, sp=None, now=0):
+        x, y = pp.card_spool(i)
+        self.page.tap(sp or self.sp, x, y, now)
+
+    def popup_colour(self):
+        cx, cy = pp.POPUP_SPOOL
+        return px(self.screen, cx + pp.SPOOL_R - 4, cy)
+
+    def test_a_tap_on_a_spool_opens_its_details_on_the_left_and_a_tap_on_them_closes_them(self):
+        self.page.draw(self.sp, 0)
+        self.tap_card(2, now=1)
+        self.assertEqual(self.page.draw(self.sp, 1), [(0, d.H)])
+        self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), GOLD)  # the details' frame
+        self.assertEqual(self.popup_colour(), d.rgb565(0, 255, 0))  # of the third spool
+        self.page.tap(self.sp, 10, 200, 2)  # on the details
+        self.page.draw(self.sp, 2)
+        self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
+
+    def test_the_details_close_by_themselves(self):
+        self.tap_card(1, now=10)
+        self.page.draw(self.sp, 10)
+        self.assertEqual(self.page.wake, 10 + pp.POPUP_S)
+        self.page.draw(self.sp, 10 + pp.POPUP_S)
+        self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
+        self.assertIsNone(self.page.wake)
+
+    def test_the_details_follow_their_spool_when_the_list_changes(self):
+        self.tap_card(1)  # blue, Spoolman id 2
+        self.page.draw(self.sp, 0)
+        self.assertEqual(self.popup_colour(), self.BLUE)
+        reordered = pp.Spools("ok", (self.sp.spools[1]._replace(grams=400), self.sp.spools[0]))
+        self.page.draw(reordered, 1)
+        self.assertEqual(self.popup_colour(), self.BLUE)
+        self.page.draw(pp.Spools("ok", self.sp.spools[:1]), 2)  # gone from Spoolman: the details close
+        self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
+
+    def test_taps_beside_the_spools_do_nothing(self):
+        many = coloured(*["#FF0000"] * (pp.CARDS + 3))
+        for x, y in ((300, 10), pp.card_spool(pp.CARDS - 1)):  # the header, the "+4 more" card
+            self.page.tap(many, x, y, 0)
+            self.assertIsNone(self.page.wake)
+        self.page.tap(self.sp, *pp.card_spool(5), 0)  # no sixth spool
+        self.page.draw(self.sp, 0)
+        self.assertIsNone(self.page.wake)
+
+    def test_the_dashboard_turns_short_presses_into_taps_and_swiping_away_closes_the_details(self):
+        big, small, tiny = fonts()
+        dash = d.Dashboard(self.screen, big, spools=pp.SpoolsPage(self.screen, big, small, tiny))
+        dash.set_data([("Spools", (), self.sp), ("Lab", (), None)], 0)
+        x, y = pp.card_spool(0)
+        dash.press((x, y), (x + 5, y + 60), 0)  # a drag down: neither a tap nor a swipe
+        dash.press((x, y), (x + 3, y - 2), 0)
+        dash.draw(0)
+        self.assertEqual(dash.next_frame(), pp.POPUP_S)
+        dash.press((300, 100), (100, 100), 1)  # swipe to Lab
+        dash.draw(1)
+        dash.press((100, 100), (300, 100), 2)  # and back
+        dash.draw(2)
+        self.assertIsNone(dash.next_frame())
+        self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
 
 
 if __name__ == "__main__":

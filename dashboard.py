@@ -29,6 +29,7 @@ W, H = 480, 320
 ROW_H, ROWS = 32, 10
 MAX_PAGES = 4
 SWIPE_PX = 80  # horizontal travel that turns a press into a page change
+TAP_PX = 30  # a press that travels less than this either way is a tap
 BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
 FB_NAME, TOUCH_NAME = "fb_hx8357d", "stmpe-ts"
 SMALL_FONT, BIG_FONT, TINY_FONT = (
@@ -291,6 +292,16 @@ class Dashboard:
     def set_error(self):
         self.failing = True
 
+    def press(self, start, end, now):
+        """A press from start to end: a swipe changes the page; a tap on the Spools page opens or closes a spool's
+        details. Any other press does nothing."""
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        if abs(dx) < TAP_PX and abs(dy) < TAP_PX:
+            if (sp := self.spools()) is not None:
+                self.spools_view.tap(sp, *end, now)
+        else:
+            self.swipe(start, end)
+
     def swipe(self, start, end):
         """A press from start to end: swiping left shows the next page, right the previous; pages wrap around."""
         dx, dy = end[0] - start[0], end[1] - start[1]
@@ -327,8 +338,10 @@ class Dashboard:
             pass
 
     def next_frame(self):
-        """Monotonic time of the next scene change, or None when nothing animates."""
-        return self.panel.wake if self.agents() is not None else None
+        """Monotonic time of the next scene change (or of open spool details closing), or None."""
+        if self.agents() is not None:
+            return self.panel.wake
+        return self.spools_view.wake if self.spools() is not None else None
 
     def row(self, i):
         items = self.pages[self.page][1] if self.pages else ()
@@ -461,7 +474,7 @@ def main():
             for ev in iter_events(os.read(touch_fd, EV.size * 64)):
                 p = touch.feed(*ev)
                 if p:
-                    dash.swipe(*p)
+                    dash.press(*p, time.monotonic())
                     print(f"press raw={touch.raw} screen={p} page={dash.page}", flush=True)
 
 

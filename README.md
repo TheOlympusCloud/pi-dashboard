@@ -3,7 +3,7 @@
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
-- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. Taps do nothing. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
+- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A press that moves less than 30 px either way is a tap; taps only do something on the Spools page. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
 - `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, and its Spools page from Spoolman; the Lab page still comes from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
@@ -44,6 +44,8 @@ A page with `printer` (see the contract) shows a 3D printer that runs Klipper an
 ### Spools page
 
 A page with `spoolman` (see the contract) shows the spools Spoolman holds, as cards of 4 columns by 6 rows under a gold `SPOOLS` badge, the number of spools and the kilograms left. Each card has the spool in its filament's colour (dark colours and unknown ones dotted, an empty spool plain), the grams left, the material and vendor, the filament's name and a gold bar of what is left. Spools of one filament sit together, the emptiest first. With more than 24 spools, the last card says how many more there are. When Spoolman does not answer, the page says so and shows no spools. The page is repainted only when the spools change.
+
+Tap a spool's card to see its details over the left half of the cards, in a gold frame: the vendor, the filament's name, the material and colour, the grams left out of the grams when full with a gold bar, the length left, the grams used, the nozzle and bed temperatures, the diameter, the density, where the spool is, when it was last used and its Spoolman id. Tap the details, or beside the cards, to close them; tap a card on the right to switch to its spool. They also close after 30 s, or when you swipe away. They follow their spool by its Spoolman id, so a refresh that reorders the spools (say, while that spool prints) keeps them open on the same spool.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and a small red square shows in the top right corner until it answers again. Swipes keep working.
 
@@ -90,6 +92,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].spoolman` | instead of `items` | makes the page the Spools page |
 | `pages[].spoolman.state` | no | `ok`, or `offline` (then no spools are shown) |
 | `pages[].spoolman.spools[]` | no | `material`, `vendor`, `name`, `color` (`#rrggbb`), `grams` left and `initial` grams when full (100 at most; 24 are drawn) |
+| `pages[].spoolman.spools[].id`, `.used`, `.length`, `.nozzle`, `.bed`, `.diameter`, `.density`, `.location`, `.last_used` | no | for a spool's details: Spoolman's id, grams used, metres left, nozzle and bed °C, mm, g/cm³, where it is, Unix time it was last used |
 | `pages[].printer.camera` | no | a file name next to the feed (`camera.pgm`) that serves the camera's frames: binary PGM, 320x180, a byte a pixel, 0 paper and 1 ink |
 
 ```json
@@ -165,7 +168,7 @@ Installed on the Pi, by `deploy/install-aggregator.sh`:
 
 ### Spools
 
-With `AGG_SPOOLMAN_URL` set to Spoolman (`AGG_SPOOLMAN_URL=https://spoolman.local.theolympus.cloud`), the aggregator adds a Spools page after the others. Every `AGG_SPOOLMAN_POLL` seconds (60) it reads Spoolman's spools (`GET /api/v1/spool`, archived ones excluded) and serves, per spool, only the material, vendor, filament name, colour (the first of a spool of several), grams left and grams when full. When Spoolman does not answer, the page is `{"state": "offline"}` and nothing else.
+With `AGG_SPOOLMAN_URL` set to Spoolman (`AGG_SPOOLMAN_URL=https://spoolman.local.theolympus.cloud`), the aggregator adds a Spools page after the others. Every `AGG_SPOOLMAN_POLL` seconds (60) it reads Spoolman's spools (`GET /api/v1/spool`, archived ones excluded) and serves, per spool, only the material, vendor, filament name, colour (the first of a spool of several), grams left and grams when full, and for its details its id, grams used, metres left, nozzle and bed temperatures, diameter, density, location and when it was last used. When Spoolman does not answer, the page is `{"state": "offline"}` and nothing else.
 
 ### Moving to another Multica instance
 
