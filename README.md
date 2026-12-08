@@ -90,38 +90,19 @@ To re-calibrate, tap the four corners of the screen and read the `raw=` values f
 
 `aggregator.py` runs on a lab server. It uses only the Python standard library (3.11 or newer) and the `multica` CLI. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source yet (Lab, Printer) come from `mock/dashboard.json`.
 
-From Multica it serves each agent's name and status and, for a working agent, the identifier and title of the issue it is running. Nothing else: the aggregator builds those four fields itself, so instructions, MCP config, comments and every other field stay on the server. So does the token. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
+From Multica it serves, for each agent, its name and status; for a working agent the issue it runs and since when; how many runs it finished and failed since midnight and how many wait; and the last issue it finished and when. Nothing else: the aggregator builds these fields itself from run times and issue identifiers and titles, so instructions, MCP config, run results, errors, comments and every other field stay on the server. So does the token. Issue identifiers and titles are cached for 10 minutes. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
-Install it as the user that will run it, without root:
+Install or update it from a checkout with one command, as the user that will run it, without root. The server needs Python 3.11 or newer and the `multica` CLI. The first time, it asks for a Multica personal access token (`mul_...`) at a hidden prompt on the server itself, so the token never reaches your shell history or process list; it is kept in `~/.config/pi-dashboard/multica.env` (mode 600) and nowhere else. The last argument also points the Pi at the new aggregator:
 
-1. Install the `multica` CLI on the server.
-2. From a checkout, copy the files over:
+```sh
+deploy/install-aggregator.sh user@server https://<multica-server> <workspace-id> admin@<pi-address>
+```
 
-   ```sh
-   ssh user@server 'mkdir -p ~/pi-dashboard/mock ~/.config/systemd/user'
-   scp aggregator.py deploy/aggregator.env user@server:pi-dashboard/
-   scp mock/dashboard.json user@server:pi-dashboard/mock/
-   scp deploy/pi-dashboard-aggregator.service user@server:.config/systemd/user/
-   ```
+Without the URL and workspace it only updates the code and keeps the settings in `~/pi-dashboard/aggregator.env`. A Multica token can do whatever its account can; for a hard read-only boundary, create it from a separate Multica account with the least rights that still lists the agents.
 
-3. On the server, fill in `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` in `~/pi-dashboard/aggregator.env`.
-4. Create a personal access token (`mul_...`) in Multica, then store it on the server, in bash. The token is typed at a hidden prompt, so it never reaches the shell history or the process list:
+### Moving to another Multica instance
 
-   ```sh
-   install -d -m 700 ~/.config/pi-dashboard
-   (umask 077; read -rsp 'Multica token: ' t; echo; printf 'MULTICA_TOKEN=%s\n' "$t" > ~/.config/pi-dashboard/multica.env)
-   ```
-
-   A Multica token can do whatever its account can. For a hard read-only boundary, create it from a separate Multica account with the least rights that still lists the agents.
-5. Start it, and let it start at boot:
-
-   ```sh
-   loginctl enable-linger "$USER"
-   systemctl --user daemon-reload && systemctl --user enable --now pi-dashboard-aggregator
-   curl -s localhost:8080/dashboard.json
-   ```
-
-6. On the Pi, set `DASH_URL=http://<server>:8080/dashboard.json` in `~/pi-dashboard/dashboard.env` and run `systemctl --user restart pi-dashboard`.
+Nothing on the Pi or in the art names an agent or an instance: the nameplates, names, tasks and counts all come from the aggregator. To show another instance or workspace, run the installer again with its server URL and workspace ID, after removing the old token on the server (`rm ~/.config/pi-dashboard/multica.env`) so it asks for the new one. Renamed, new or archived agents show up on their own at the next poll, in the order Multica lists them.
 
 Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 
