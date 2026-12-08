@@ -24,7 +24,17 @@ import urllib.parse
 
 MAX_TITLE = 200
 ISSUE_TTL = 600  # seconds an issue's identifier and title are reused before they are read again
-RUNS_PAGE = int(os.environ.get("AGG_RUNS_PAGE", "200"))  # runs per read: 200 is the API's largest page
+
+
+def runs_page(value):
+    """AGG_RUNS_PAGE as a page size between 1 and 200 (the API's largest page); 200 when it is not a number."""
+    try:
+        return min(max(int(value), 1), 200)
+    except (TypeError, ValueError):
+        return 200
+
+
+RUNS_PAGE = runs_page(os.environ.get("AGG_RUNS_PAGE"))
 RUNS_PAGES = max(1, 1000 // RUNS_PAGE)  # a day of up to 1000 runs per agent is counted
 MAX_BODY = 4 << 20  # bytes of one HTTP response
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
@@ -34,15 +44,19 @@ class MulticaHTTP:
     """Reads Multica's HTTP API directly with the standard library, for a host without the CLI (such as the Pi).
 
     Called like the CLI (run("agent", "list"), run("agent", "tasks", id, "--limit", n, ...), run("issue", "get",
-    id)), so agents_page works with either, and only those three reads exist. It uses the requests the CLI makes:
-    a Bearer token, the workspace as a header, and the next page given in X-Multica-Next-Before(-Id). One
-    connection is kept alive between polls, so a poll costs one TLS handshake at most.
+    id)), so agents_page works with either, and only those three reads exist. It makes the requests the CLI makes:
+    a Bearer token, the workspace as a header, and for runs the next page's cursor from X-Agent-Tasks-Next-Cursor.
+    Responses are decoded as the CLI decodes them: the lists bare, the issue an object; anything else is an error,
+    never a silently empty list. One connection is kept alive between polls, so a poll costs one TLS handshake at
+    most.
     """
 
     def __init__(self, url, token, workspace, timeout=20):
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("https", "http") or not parts.hostname:
             raise ValueError("MULTICA_SERVER_URL must be http(s)://host[:port]")
+        if not token or any(c in token + workspace for c in "\r\n"):  # http.client would echo the header
+            raise ValueError("MULTICA_TOKEN must be set, and it and MULTICA_WORKSPACE_ID be one line each")
         self.parts, self.workspace, self.timeout, self.conn = parts, workspace, timeout, None
         self.headers = {
             "Authorization": f"Bearer {token}",
@@ -85,14 +99,12 @@ class MulticaHTTP:
             self.conn = None
             raise OSError(f"GET {path}: HTTP {reply.status}" + (" (too large)" if len(body) > MAX_BODY else ""))
         out = json.loads(body)
-        if isinstance(out, dict) and path.endswith(("/agents", "/tasks")):  # a list may come wrapped in an object
-            out = next((v for v in out.values() if isinstance(v, list)), [])
-        elif isinstance(out, dict) and isinstance(out.get("issue"), dict):
-            out = out["issue"]
-        if isinstance(out, list):
+        listed = path.endswith(("/agents", "/tasks"))
+        if not isinstance(out, list if listed else dict):
+            raise ValueError(f"GET {path}: expected a JSON {'list' if listed else 'object'}")  # noqa: TRY004 - bad data
+        if listed:
             out = Page(out)
-            before, before_id = reply.getheader("X-Multica-Next-Before"), reply.getheader("X-Multica-Next-Before-Id")
-            out.cursor = f"{before}|{before_id}" if before and before_id else before
+            out.cursor = reply.getheader("X-Agent-Tasks-Next-Cursor") or None  # "time|id", passed back as before=
         return out
 
 

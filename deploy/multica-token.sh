@@ -1,20 +1,28 @@
 #!/bin/sh
 # Stores the Multica access token for the aggregator on this machine and starts the aggregator with it.
-# Usage, on the aggregator's machine: sh ~/pi-dashboard/multica-token.sh [--pi]
+# Usage, on the aggregator's machine: sh ~/pi-dashboard/multica-token.sh [--pi] [--keep]
 #
 # The token is typed at a hidden prompt, so it never reaches the shell history or the process list, and is kept in
-# ~/.config/pi-dashboard/multica.env (mode 600) only. The script waits until the aggregator serves the agents; with
-# --pi (the dashboard runs on this machine too) it then points the dashboard at it.
+# ~/.config/pi-dashboard/multica.env (mode 600) only; --keep uses the stored one (the installer's updates). The
+# script waits until the aggregator serves the agents; with --pi (the dashboard runs on this machine too) it then
+# points the dashboard at it.
 set -eu
-printf "Multica token (mul_...): "
-stty -echo 2>/dev/null || true
-read -r token || true
-stty echo 2>/dev/null || true
-echo
-[ -n "$token" ] || { echo "no token given; nothing changed" >&2; exit 1; }
-install -d -m 700 ~/.config/pi-dashboard
-(umask 077; printf 'MULTICA_TOKEN=%s\n' "$token" > ~/.config/pi-dashboard/multica.env)
-unset token
+pi=0 keep=0
+for arg in "$@"; do
+  case $arg in --pi) pi=1 ;; --keep) keep=1 ;; *) echo "usage: multica-token.sh [--pi] [--keep]" >&2; exit 2 ;; esac
+done
+if [ "$keep" = 0 ] || [ ! -s ~/.config/pi-dashboard/multica.env ]; then
+  trap 'stty echo 2>/dev/null || true' EXIT INT TERM  # Ctrl-C at the prompt must not leave the echo off
+  printf "Multica token (mul_...): "
+  stty -echo 2>/dev/null || true
+  read -r token || true
+  stty echo 2>/dev/null || true
+  echo
+  [ -n "$token" ] || { echo "no token given; nothing changed" >&2; exit 1; }
+  install -d -m 700 ~/.config/pi-dashboard
+  (umask 077; printf 'MULTICA_TOKEN=%s\n' "$token" > ~/.config/pi-dashboard/multica.env)
+  unset token
+fi
 systemctl --user daemon-reload
 systemctl --user enable pi-dashboard-aggregator >/dev/null
 systemctl --user restart pi-dashboard-aggregator
@@ -33,7 +41,7 @@ for _ in range(45):
     time.sleep(2)
 sys.exit("no agents after 90 s; the aggregator's log:")
 EOF
-if [ "${1:-}" = "--pi" ]; then
+if [ "$pi" = 1 ]; then
   sed -i "s|^DASH_URL=.*|DASH_URL=http://127.0.0.1:${port:-8080}/dashboard.json|" ~/pi-dashboard/dashboard.env
   systemctl --user restart pi-dashboard
   echo "the dashboard now shows live data"

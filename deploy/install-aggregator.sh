@@ -1,12 +1,12 @@
 #!/bin/sh
-# Deploy or update the aggregator as a systemd user service on a server that has the multica CLI. No root needed.
+# Deploy or update the aggregator as a systemd user service on a server or on the Pi itself. No root needed.
 # Usage: deploy/install-aggregator.sh user@host [MULTICA_SERVER_URL MULTICA_WORKSPACE_ID] [pi-user@pi]
 #
 # The host may be a server or the Pi itself (give the Pi as host and as pi). A host without the multica CLI, such as
 # the Pi, reads Multica's API directly. The server URL and workspace go into ~/pi-dashboard/aggregator.env (kept
-# across updates). The first install asks for a Multica access token at a hidden prompt on the host itself (via
-# ~/pi-dashboard/multica-token.sh), so it never reaches this machine's shell history or process list. With
-# pi-user@pi, the Pi is pointed at the aggregator once it runs.
+# across updates). The access token is stored on the host itself, at a hidden prompt, with
+# ~/pi-dashboard/multica-token.sh; the installer prints that command until a token is there. With pi-user@pi, the Pi
+# is pointed at the aggregator once it serves the agents.
 set -eu
 host=${1:?usage: deploy/install-aggregator.sh user@server [server-url workspace-id] [pi-user@pi]}
 url=${2:-}
@@ -23,6 +23,8 @@ fi
 cd "$(dirname "$0")/.."
 on_pi=0
 [ "$host" = "$pi" ] && on_pi=1  # the Pi runs its own aggregator
+# so does a host that runs the dashboard, also when it is given alone (an update)
+[ -z "$pi" ] && ssh "$host" '[ -e ~/pi-dashboard/dashboard.env ]' && on_pi=1
 tar -cf - aggregator.py mock/dashboard.json deploy/aggregator.env deploy/pi-dashboard-aggregator.service \
   deploy/multica-token.sh | ssh "$host" '
   set -eu
@@ -38,7 +40,9 @@ set -eu
 env=~/pi-dashboard/aggregator.env
 set_key() { if grep -q "^$1=" "$env"; then sed -i "s|^$1=.*|$1=$2|" "$env"; else echo "$1=$2" >> "$env"; fi; }
 if [ "$2" != - ]; then set_key MULTICA_SERVER_URL "$2"; set_key MULTICA_WORKSPACE_ID "$3"; fi
-if command -v multica >/dev/null; then set_key AGG_SOURCE cli; else set_key AGG_SOURCE http; fi  # no CLI: the API
+if ! grep -q "^AGG_SOURCE=" "$env"; then  # chosen once; a hand-set value is kept
+  if command -v multica >/dev/null; then echo "AGG_SOURCE=cli" >> "$env"; else echo "AGG_SOURCE=http" >> "$env"; fi
+fi
 if [ "$1" = 1 ]; then  # on the Pi: serve its own dashboard only, and poll gently
   set_key AGG_LISTEN 127.0.0.1:8080
   set_key AGG_POLL 60
@@ -51,24 +55,19 @@ systemctl --user enable pi-dashboard-aggregator >/dev/null
 REMOTE
 token="sh ~/pi-dashboard/multica-token.sh"
 [ "$on_pi" = 1 ] && token="$token --pi"
-if ssh "$host" '[ -s ~/.config/pi-dashboard/multica.env ]'; then
-  ssh "$host" 'systemctl --user restart pi-dashboard-aggregator && sleep 5 && systemctl --user is-active pi-dashboard-aggregator'
-elif [ -t 0 ]; then
-  # shellcheck disable=SC2029 # expanded here on purpose: a fixed command
-  ssh -t "$host" "$token"  # asks for the token at a hidden prompt on the host, starts the aggregator
-  exit 0
-else
-  echo "No token on $host yet. There, run: $token"
+if ! ssh "$host" '[ -s ~/.config/pi-dashboard/multica.env ]'; then
+  echo "No token on $host yet. Store it there (it asks at a hidden prompt):"
+  echo "  ssh -t $host $token"
+  [ -n "$pi" ] && [ "$on_pi" = 0 ] && echo "then run this installer again to point the Pi at it."
   exit 0
 fi
+# shellcheck disable=SC2029 # expanded here on purpose: a fixed command
+ssh "$host" "$token --keep"  # restarts the aggregator and waits until it serves the agents (with --pi: switches)
 if [ -n "$pi" ] && [ "$on_pi" = 0 ]; then
   server=${host#*@}
   # shellcheck disable=SC2029 # expanded here on purpose: the host name was checked above
   ssh "$pi" "sed -i 's|^DASH_URL=.*|DASH_URL=http://$server:8080/dashboard.json|' ~/pi-dashboard/dashboard.env \
     && systemctl --user restart pi-dashboard && echo 'the Pi now reads http://$server:8080/dashboard.json'"
-elif [ "$on_pi" = 1 ]; then
-  ssh "$pi" "sed -i 's|^DASH_URL=.*|DASH_URL=http://127.0.0.1:8080/dashboard.json|' ~/pi-dashboard/dashboard.env \
-    && systemctl --user restart pi-dashboard && echo 'the Pi now reads its own aggregator'"
-else
+elif [ -z "$pi" ] && [ "$on_pi" = 0 ]; then
   echo "On the Pi, set DASH_URL=http://${host#*@}:8080/dashboard.json in ~/pi-dashboard/dashboard.env, then restart."
 fi

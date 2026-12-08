@@ -218,11 +218,7 @@ class FakeMulticaServer:
                     ]
                     if "before=" in query:
                         return self.reply(200, runs[1:])
-                    return self.reply(
-                        200,
-                        runs[:1],
-                        {"X-Multica-Next-Before": "2026-12-07T11:00:00.1Z", "X-Multica-Next-Before-Id": "r1"},
-                    )
+                    return self.reply(200, runs[:1], {"X-Agent-Tasks-Next-Cursor": "2026-12-07T11:00:00.1Z|r1"})
                 if path == "/api/issues/i1":
                     return self.reply(200, {"identifier": "OLY-1", "title": "Case", "description": SECRET})
                 return self.reply(404, {"error": "not found"})
@@ -266,7 +262,7 @@ class HttpSourceTest(unittest.TestCase):
         self.assertEqual(path, "/api/agents?workspace_id=ws-1")
         self.assertEqual((headers["Authorization"], headers["X-Workspace-ID"]), ("Bearer mul_test", "ws-1"))
 
-    def test_pages_with_the_next_before_headers(self):
+    def test_pages_with_the_next_cursor_header(self):
         src = self.source()
         first = src("agent", "tasks", "a1", "--limit", "1")
         self.assertEqual((len(first), first.cursor), (1, "2026-12-07T11:00:00.1Z|r1"))
@@ -274,10 +270,19 @@ class HttpSourceTest(unittest.TestCase):
         self.assertEqual((len(second), second.cursor), (1, None))
         self.assertIn("before=2026-12-07T11%3A00%3A00.1Z%7Cr1", self.server.requests[-1][0])
 
-    def test_lists_may_come_wrapped(self):
+    def test_an_unexpected_shape_is_an_error(self):
         self.server.close()
-        self.server = FakeMulticaServer(wrap=True)
-        self.assertEqual(self.source()("agent", "list")[0]["name"], "Iris")
+        self.server = FakeMulticaServer(wrap=True)  # a list wrapped in an object: the CLI rejects it too
+        with self.assertRaises(ValueError):
+            self.source()("agent", "list")
+
+    def test_a_token_with_a_line_break_is_refused_without_showing_it(self):
+        with self.assertRaises(ValueError) as caught:
+            a.MulticaHTTP(self.server.url, "mul_SECRET\rx", "w")
+        self.assertNotIn("SECRET", str(caught.exception))
+
+    def test_page_size_is_kept_between_1_and_200(self):
+        self.assertEqual([a.runs_page(v) for v in ("50", "0", "-3", "999", "lots", None)], [50, 1, 1, 200, 200, 200])
 
     def test_errors_raise_without_the_token_or_the_body(self):
         with self.assertRaises(OSError) as caught:
@@ -293,7 +298,8 @@ class HttpSourceTest(unittest.TestCase):
         got = page(self.source())
         self.assertNotIn(SECRET, json.dumps(got))
         (iris,) = got["agents"]
-        self.assertEqual((iris["issue"], iris["title"], iris["done"]), ("OLY-1", "Case", 1))
+        self.assertEqual((iris["issue"], iris["title"], iris["done"]), ("OLY-1", "Case", 1))  # on the second page
+        self.assertIn("before=2026-12-07T11%3A00%3A00.1Z%7Cr1", self.server.requests[-2][0])
 
 
 class ServerTest(unittest.TestCase):
