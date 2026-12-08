@@ -1304,6 +1304,9 @@ class MiningRefreshTest(unittest.TestCase):
             self.assertEqual((stats["config"]["symbol"], mine["stats"]["acceptedShares"]), ("PRL", "3926"))
             with self.assertRaises(FileNotFoundError):
                 a.luckypool(url, "prl1unknown")()
+            with self.assertRaises(OSError) as moved:  # the pool's stats gone: the pool's fault, not the wallet's
+                a.luckypool(url + "elsewhere/", "prl1abc+NOCKxyz")()
+            self.assertNotIsInstance(moved.exception, FileNotFoundError)
         finally:
             srv.shutdown()
             srv.server_close()

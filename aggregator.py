@@ -764,7 +764,10 @@ def luckypool(url, wallet):
     base, query = url.rstrip("/"), urllib.parse.urlencode({"address": wallet})
 
     def get():
-        stats = json.loads(http_get(base + "/api/stats", timeout=15))
+        try:
+            stats = json.loads(http_get(base + "/api/stats", timeout=15))
+        except FileNotFoundError as e:  # a 404 here is the pool's, not an unknown wallet
+            raise OSError(str(e)) from e
         mine = json.loads(http_get(f"{base}/api/stats_address?{query}", timeout=15))
         if not isinstance(stats, dict) or not isinstance(mine, dict) or not isinstance(mine.get("stats"), dict):
             raise ValueError("the pool replied without stats")  # noqa: TRY004 - bad data
