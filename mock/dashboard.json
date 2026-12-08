@@ -24,13 +24,20 @@
     },
     {
       "title": "Printer",
-      "items": [
-        {"name": "state", "value": "printing", "state": "busy"},
-        {"name": "benchy.gcode", "value": "42%", "state": "busy", "progress": 0.42},
-        {"name": "nozzle", "value": "210/210 C", "state": "ok"},
-        {"name": "bed", "value": "60/60 C", "state": "ok"},
-        {"name": "eta", "value": "1h 12m"}
-      ]
+      "printer": {
+        "state": "printing", "file": "benchy", "progress": 0.42, "elapsed": 2520, "left": 3480, "layer": 43, "layers": 102,
+        "temps": [
+          {"name": "nozzle", "now": 210, "target": 210},
+          {"name": "bed", "now": 60, "target": 60},
+          {"name": "chamber", "now": 31}
+        ],
+        "lanes": [
+          {"material": "PLA", "color": "#000000", "grams": 644, "name": "Matte Black", "status": "Ready"},
+          {"material": "PLA", "color": "#C0392B", "grams": 254, "name": "Red", "status": "In Tool", "loaded": true},
+          {"material": "PETG", "color": "#FFFFFF", "grams": 1000, "name": "White", "status": "Ready"},
+          {"material": "", "status": "Empty"}
+        ]
+      }
     }
   ]
 }

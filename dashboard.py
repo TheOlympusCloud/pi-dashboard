@@ -7,7 +7,9 @@ lines over SPI. Between updates the process sleeps in select().
 
 Every page fills the screen; a horizontal swipe moves to the next or previous
 page. The Agents page is an animated 1-bit scene (agents_scene.py, assets/agents):
-only the lines that changed are repainted, and only while it is shown.
+only the lines that changed are repainted, and only while it is shown. The Printer
+page (printer_page.py) shows the printer's camera, fetched next to the feed only
+while that page is shown.
 """
 
 import json
@@ -21,6 +23,7 @@ import time
 import zlib
 
 import agents_scene
+import printer_page
 
 W, H = 480, 320
 ROW_H, ROWS = 32, 10
@@ -180,14 +183,17 @@ ROW_STATE = {"working": "busy", "idle": "ok"}  # agent status -> row colour, for
 
 
 def normalise(doc):
-    """Aggregator JSON -> [(title, ((name, value, state, progress), ...), agents), ...]; raises on a bad shape.
+    """Aggregator JSON -> [(title, ((name, value, state, progress), ...), scene), ...]; raises on a bad shape.
 
-    agents is None, or a tuple of agents_scene.Agent for an Agents page; its items mirror the agents as rows.
+    scene is what draws the page instead of rows: None, a tuple of agents_scene.Agent for an Agents page (its
+    items mirror the agents as rows), or a printer_page.Printer for a Printer page (no items).
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
         agents, raw = None, p.get("items")
-        if "agents" in p:
+        if "printer" in p:
+            agents, raw = printer_page.parse(p["printer"]), ()
+        elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
                     *(str(a.get(k, ""))[:MAX_NAME] for k in ("name", "status", "issue")),
@@ -269,11 +275,11 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None):
-        self.s, self.font, self.panel = screen, font, panel
+    def __init__(self, screen, font, panel=None, printer=None):
+        self.s, self.font, self.panel, self.printer_view = screen, font, panel, printer
         self.pages, self.page = [], 0
         self.failing, self.badge = False, False
-        self.drawn = {}
+        self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
 
     def set_data(self, pages, now):
         self.pages, self.failing = pages, False
@@ -290,7 +296,25 @@ class Dashboard:
 
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
-        return self.pages[self.page][2] if self.panel and self.pages else None
+        scene = self.pages[self.page][2] if self.panel and self.pages else None
+        return None if isinstance(scene, printer_page.Printer) else scene
+
+    def printer(self):
+        """The current page's printer when the Printer page is shown; None otherwise."""
+        scene = self.pages[self.page][2] if self.printer_view and self.pages else None
+        return scene if isinstance(scene, printer_page.Printer) else None
+
+    def camera_url(self, feed_url):
+        """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
+        p = self.printer()
+        return f"{feed_url.rpartition('/')[0]}/{p.camera}" if p and p.camera and p.state != "offline" else None
+
+    def set_camera(self, pgm, now):
+        """A camera frame from the aggregator; a broken one keeps the last, which then goes stale."""
+        try:
+            self.frame = printer_page.camera_rows(pgm), now
+        except ValueError:
+            pass
 
     def next_frame(self):
         """Monotonic time of the next scene change, or None when nothing animates."""
@@ -304,15 +328,21 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, done = self.agents(), []
+        agents, printer, done = self.agents(), self.printer(), []
         if self.badge and not self.failing:  # back online: repaint what the mark covers
             self.badge = False
             self.drawn.pop(0, None)
-            if self.panel:
-                self.panel.reset()
-        if agents is None:
-            if self.panel:
-                self.panel.reset()
+            for view in (self.panel, self.printer_view):
+                if view:
+                    view.reset()
+        if agents is None and self.panel:
+            self.panel.reset()
+        if printer is None and self.printer_view:
+            self.printer_view.reset()
+        if printer is not None:
+            self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
+            done += self.printer_view.draw(printer, self.frame, now)
+        elif agents is None:
             for i in range(ROWS):
                 y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
                 if self.drawn.get(y0, _UNDRAWN) != key:
@@ -367,6 +397,7 @@ def find_dev(sysdir, prefix, name_file, want, devdir):
 def main():
     url = os.environ.get("DASH_URL", "http://127.0.0.1:8080/dashboard.json")
     poll = float(os.environ.get("DASH_POLL", "10"))
+    camera_every = float(os.environ.get("DASH_CAMERA", "0.5"))
     cal = tuple(int(v) for v in os.environ.get("DASH_TOUCH_CAL", TOUCH_CAL).split(","))
 
     fb_dev = find_dev("/sys/class/graphics", "fb", "name", FB_NAME, "/dev")
@@ -386,8 +417,9 @@ def main():
         print(f"agent art not loaded: {type(e).__name__}: {e}", flush=True)
         panel = None
 
-    dash, touch = Dashboard(screen, big, panel), Touch(cal, W, H)
-    next_poll, was_ok = 0.0, None
+    dash = Dashboard(screen, big, panel, printer_page.PrinterPage(screen, big, small, tiny))
+    touch = Touch(cal, W, H)
+    next_poll, next_camera, was_ok = 0.0, 0.0, None
     while True:
         now = time.monotonic()
         if now >= next_poll:
@@ -402,9 +434,18 @@ def main():
             if ok != was_ok:
                 print(f"aggregator {why}", flush=True)
                 was_ok = ok
+        camera = dash.camera_url(url)
+        if camera and now >= next_camera:
+            next_camera = now + camera_every
+            try:  # the aggregator answers at once with the latest frame, so this blocks swipes for ~20 ms
+                dash.set_camera(fetch(camera, 1), time.monotonic())
+            except Exception:  # noqa: BLE001, S110 - no new frame: the picture goes stale and the page says so
+                pass
         dash.draw(time.monotonic())
         now, frame = time.monotonic(), dash.next_frame()
         wait = min(next_poll - now, 60 if frame is None else frame - now + 0.001)
+        if camera:
+            wait = min(wait, next_camera - now)
         if select.select([touch_fd], [], [], max(wait, 0))[0]:
             for ev in iter_events(os.read(touch_fd, EV.size * 64)):
                 p = touch.feed(*ev)

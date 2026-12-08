@@ -1,9 +1,12 @@
 import datetime
 import http.server
+import importlib.util
+import io
 import json
 import sys
 import threading
 import unittest
+import urllib.parse
 
 import aggregator as a
 import dashboard as d
@@ -320,6 +323,320 @@ class ServerTest(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+# --- the Printer page --------------------------------------------------------------------------------------------
+
+LANE = {"material": "PLA", "color": "#000000", "weight": 644.14, "filament_name": "HF Matte Black"}
+MOONRAKER = {  # what Klipper and AFC report, with fields the page must not carry
+    "webhooks": {"state": "ready", "state_message": "Printer is ready"},
+    "print_stats": {
+        "filename": "jobs/Benchy PLA_0.2mm.gcode",
+        "state": "printing",
+        "print_duration": 1800.0,
+        "total_duration": 1900.0,
+        "message": "",
+        "info": {"current_layer": 51, "total_layer": 102},
+    },
+    "display_status": {"progress": 0.25, "message": None},
+    "extruder": {"temperature": 209.6, "target": 210.0, "power": 0.5},
+    "heater_bed": {"temperature": 60.2, "target": 60.0},
+    "temperature_sensor chamber": {"temperature": 31.4, "measured_max_temp": 40},
+    "AFC": {"lanes": ["CANVAS_1", "CANVAS_2"], "current_load": "CANVAS_2", "spoolman": "http://" + SECRET},
+    "AFC_lane CANVAS_1": LANE | {"filament_status": "Ready", "spool_vendor": SECRET, "load": True},
+    "AFC_lane CANVAS_2": LANE
+    | {"color": "#FFFFFF", "weight": 254.3, "filament_name": "Black", "filament_status": "In Tool", "load": True},
+}
+WEBCAMS = {"webcams": [{"name": "webcam", "enabled": True, "snapshot_url": "http://10.4.7.1:8080/snapshot"}]}
+
+
+class FakeMoonraker:
+    """get(path) like aggregator.moonraker's: the "result" of a GET, for the objects the query names."""
+
+    def __init__(self, webcams=WEBCAMS, **status):
+        self.status, self.webcams, self.paths = {**MOONRAKER, **status}, webcams, []
+
+    def __call__(self, path):
+        self.paths.append(path)
+        if path == "/server/webcams/list":
+            return self.webcams
+        route, _, query = path.partition("?")
+        assert route == "/printer/objects/query", path
+        names = [urllib.parse.unquote(k.split("=")[0]) for k in query.split("&")]
+        return {"status": {n: self.status[n] for n in names if self.status.get(n) is not None}}
+
+
+class PrinterPageTest(unittest.TestCase):
+    def test_a_print_is_served_with_its_progress_times_layers_temperatures_and_lanes(self):
+        got = a.printer_page(FakeMoonraker())
+        self.assertNotIn(SECRET, json.dumps(got))
+        self.assertEqual(
+            got,
+            {
+                "state": "printing",
+                "file": "Benchy PLA_0.2mm",
+                "progress": 0.25,
+                "elapsed": 1800,
+                "left": 5400,  # file-based estimate: elapsed / progress - elapsed
+                "layer": 51,
+                "layers": 102,
+                "temps": [
+                    {"name": "nozzle", "now": 210, "target": 210},
+                    {"name": "bed", "now": 60, "target": 60},
+                    {"name": "chamber", "now": 31},
+                ],
+                "lanes": [
+                    {"material": "PLA", "color": "#000000", "grams": 644, "name": "HF Matte Black", "status": "Ready"},
+                    {
+                        "material": "PLA",
+                        "color": "#FFFFFF",
+                        "grams": 254,
+                        "name": "Black",
+                        "status": "In Tool",
+                        "loaded": True,
+                    },
+                ],
+            },
+        )
+
+    def test_an_idle_printer_has_no_job(self):
+        idle = {"state": "standby", "filename": "", "print_duration": 0.0, "info": {}}
+        got = a.printer_page(FakeMoonraker(print_stats=idle, display_status={"progress": 0.0}))
+        self.assertEqual(got["state"], "standby")
+        self.assertFalse({"file", "progress", "elapsed", "left", "layer", "layers"} & got.keys())
+        self.assertEqual(len(got["lanes"]), 2)
+
+    def test_the_time_left_is_unknown_before_the_print_has_progressed(self):
+        stats = MOONRAKER["print_stats"] | {"print_duration": 0.0, "info": {"current_layer": None}}
+        got = a.printer_page(FakeMoonraker(print_stats=stats, display_status={"progress": 0.0}))
+        self.assertEqual((got["progress"], got["elapsed"]), (0.0, 0))
+        self.assertFalse({"left", "layer", "layers"} & got.keys())
+
+    def test_a_finished_print_keeps_its_file_but_has_nothing_left(self):
+        stats = MOONRAKER["print_stats"] | {"state": "complete"}
+        got = a.printer_page(FakeMoonraker(print_stats=stats, display_status={"progress": 1.0}))
+        self.assertEqual((got["state"], got["file"], got["progress"]), ("complete", "Benchy PLA_0.2mm", 1.0))
+        self.assertNotIn("left", got)
+
+    def test_klipper_not_ready_is_an_error_with_its_message(self):
+        hooks = {"state": "shutdown", "state_message": "MCU 'bed' shutdown: Timer too close\nmore " + "x" * 300}
+        got = a.printer_page(FakeMoonraker(webhooks=hooks))
+        self.assertEqual(got["state"], "error")
+        self.assertTrue(got["message"].startswith("MCU 'bed' shutdown: Timer too close"))
+        self.assertLessEqual(len(got["message"]), a.MAX_TITLE)
+        starting = a.printer_page(FakeMoonraker(webhooks={"state": "startup", "state_message": "Starting"}))
+        self.assertEqual(starting["state"], "starting")
+
+    def test_a_printer_without_afc_or_chamber_has_no_lanes_and_two_temperatures(self):
+        got = a.printer_page(FakeMoonraker(AFC=None, **{"temperature_sensor chamber": None}))
+        self.assertEqual(got["lanes"], [])
+        self.assertEqual([t["name"] for t in got["temps"]], ["nozzle", "bed"])
+
+    def test_bad_values_from_the_printer_are_dropped_not_served(self):
+        lane = LANE | {"color": "red; x", "weight": "lots", "material": "P" * 50}
+        got = a.printer_page(
+            FakeMoonraker(**{"AFC_lane CANVAS_1": lane}, display_status={"progress": "half"}, extruder={})
+        )
+        first = got["lanes"][0]
+        self.assertNotIn("color", first)
+        self.assertNotIn("grams", first)
+        self.assertLessEqual(len(first["material"]), 16)
+        self.assertNotIn("progress", got)
+        self.assertEqual(got["temps"][0], {"name": "nozzle"})
+
+    def test_lane_names_are_quoted_in_the_query(self):
+        fake = FakeMoonraker(AFC={"lanes": ["CANVAS 1&x=y"], "current_load": None})
+        a.printer_page(fake)
+        self.assertIn("AFC_lane%20CANVAS%201%26x%3Dy=", fake.paths[-1])
+
+
+class PrinterRefreshTest(unittest.TestCase):
+    def test_an_unreachable_printer_is_served_as_offline_and_nothing_else(self):
+        def broken(path):
+            raise OSError("no route")
+
+        feed, camera = {}, a.Camera()
+        camera.url = "http://cam/snapshot"
+        self.assertIsInstance(a.printer_refresh(feed, [], broken, "http://printer", camera), OSError)
+        offline = {"title": "Printer", "printer": {"state": "offline"}}
+        self.assertEqual(json.loads(feed["body"])["pages"], [{"title": "Agents", "agents": []}, offline])
+        self.assertIsNone(camera.url)  # looked up again once the printer is back
+
+    def test_the_live_printer_page_replaces_the_static_one_and_names_the_camera(self):
+        feed, camera = {}, a.Camera()
+        static = [{"title": "Lab", "items": []}, {"title": "Agents", "items": []}, {"title": "Printer", "items": []}]
+        self.assertIsNone(a.printer_refresh(feed, static, FakeMoonraker(), "http://10.4.7.1", camera))
+        pages = json.loads(feed["body"])["pages"]
+        self.assertEqual([p["title"] for p in pages], ["Lab", "Agents", "Printer"])
+        self.assertEqual(pages[2]["printer"]["camera"], "camera.pgm")
+        self.assertEqual(camera.url, "http://10.4.7.1:8080/snapshot")
+
+    def test_a_relative_snapshot_url_is_joined_to_the_printer(self):
+        cams = [
+            {"enabled": False, "snapshot_url": "/off"},
+            {"enabled": True, "snapshot_url": "/webcam/?action=snapshot"},
+        ]
+        camera = a.Camera()
+        a.printer_refresh({}, [], FakeMoonraker({"webcams": cams}), "http://printer:7125", camera)
+        self.assertEqual(camera.url, "http://printer:7125/webcam/?action=snapshot")
+
+    def test_without_pillow_the_page_names_no_camera(self):
+        feed = {}
+        a.printer_refresh(feed, [], FakeMoonraker(), "http://printer", None)
+        self.assertNotIn("camera", json.loads(feed["body"])["pages"][1]["printer"])
+
+    def test_agents_and_printer_polls_both_keep_the_other_page(self):
+        feed = {}
+        a.printer_refresh(feed, [], FakeMoonraker(), "http://printer", None)
+        a.refresh(feed, [], FakeMultica())
+        titles = [p["title"] for p in json.loads(feed["body"])["pages"]]
+        self.assertEqual(titles, ["Agents", "Printer"])
+        a.printer_refresh(feed, [], FakeMoonraker(), "http://printer", None)
+        self.assertEqual(len(json.loads(feed["body"])["pages"][0]["agents"]), 3)
+
+
+class FakeMoonrakerServer:
+    """A printer on a local port: Moonraker's query and webcam list, and a JPEG snapshot; records each method."""
+
+    def __init__(self, jpeg=b""):
+        self.methods, fake = [], self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.methods.append("GET")
+                if self.path == "/snapshot":
+                    return self.reply(200, jpeg, "image/jpeg")
+                if self.path == "/server/webcams/list":
+                    cams = {"webcams": [{"enabled": True, "snapshot_url": "/snapshot"}]}
+                    return self.reply(200, json.dumps({"result": cams}).encode())
+                if self.path.startswith("/printer/objects/query?"):
+                    return self.reply(200, json.dumps({"result": FakeMoonraker()(self.path)}).encode())
+                return self.reply(404, b"{}")
+
+            def do_POST(self):
+                fake.methods.append("POST")
+                self.reply(405, b"")
+
+            def reply(self, status, data, kind="application/json"):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class MoonrakerHttpTest(unittest.TestCase):
+    def test_reads_the_printer_with_gets_only(self):
+        srv = FakeMoonrakerServer()
+        try:
+            camera = a.Camera()
+            self.assertIsNone(a.printer_refresh({}, [], a.moonraker(srv.url), srv.url, camera))
+            self.assertEqual(camera.url, f"{srv.url}/snapshot")
+            self.assertEqual(set(srv.methods), {"GET"})
+            self.assertEqual(len(srv.methods), 3)  # the query, the lanes, the webcam list
+        finally:
+            srv.close()
+
+    def test_an_http_error_or_a_reply_without_result_is_an_error(self):
+        srv = FakeMoonrakerServer(b"\xff\xd8 not JSON")
+        try:
+            with self.assertRaises(OSError):
+                a.moonraker(srv.url)("/missing")  # 404
+            with self.assertRaises(ValueError):
+                a.moonraker(srv.url)("/snapshot")  # not JSON with a result
+        finally:
+            srv.close()
+        with self.assertRaises(OSError):
+            a.moonraker("http://127.0.0.1:9")("/printer/objects/query?webhooks")
+        with self.assertRaises(ValueError):
+            a.moonraker("ftp://printer")
+
+
+def jpeg(w=864, h=480):
+    """A grey ramp from black on the left to white on the right."""
+    from PIL import Image
+
+    img = Image.new("L", (w, h))
+    img.putdata([x * 255 // (w - 1) for _ in range(h) for x in range(w)])
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def ink_per_column(pgm, w, h):
+    raster = pgm[len(b"P5\n%d %d\n1\n" % (w, h)) :]
+    return [sum(raster[x::w]) for x in range(w)]
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
+class CameraTest(unittest.TestCase):
+    def test_a_snapshot_becomes_a_halftone_of_the_camera_area(self):
+        pgm = a.halftone(jpeg())
+        w, h = a.CAMERA
+        self.assertTrue(pgm.startswith(b"P5\n%d %d\n1\n" % (w, h)))  # a byte a pixel: 1 ink, 0 paper
+        self.assertEqual(len(pgm), len(b"P5\n%d %d\n1\n" % (w, h)) + w * h)
+        self.assertLessEqual(set(pgm[-w * h :]), {0, 1})
+        ink = ink_per_column(pgm, w, h)
+        self.assertLess(sum(ink[:40]), sum(ink[140:180]))  # more ink (the light colour) where the picture is light
+        self.assertLess(sum(ink[140:180]), sum(ink[-40:]))
+        self.assertTrue(0 < sum(ink[140:180]) < 40 * h)  # mid-grey is a dot pattern, not solid
+
+    def test_frames_are_grabbed_only_when_asked_and_served_only_while_fresh(self):
+        srv = FakeMoonrakerServer(jpeg())
+        camera, clock = a.Camera(), [100.0]
+        camera.url, camera.clock = f"{srv.url}/snapshot", lambda: clock[0]
+        try:
+            self.assertIsNone(camera.frame())  # nothing yet; this asks for one
+            self.assertTrue(camera.grab())
+            self.assertFalse(camera.grab())  # nobody asked since
+            self.assertTrue(camera.frame().startswith(b"P5\n"))
+            clock[0] += a.CAMERA_FRESH + 1
+            self.assertIsNone(camera.frame())  # too old to look live
+            srv.close()
+            camera.grab()
+            clock[0] += 0.1
+            self.assertIsNone(camera.frame())  # the camera failed: no frame rather than an old one
+        finally:
+            srv.close()
+
+    def test_the_pi_gets_the_camera_from_the_aggregator(self):
+        srv = FakeMoonrakerServer(jpeg())
+        camera = a.Camera()
+        camera.url = f"{srv.url}/snapshot"
+        feed = {"body": b"{}", "camera": camera}
+        agg = a.make_server("127.0.0.1", 0, feed)
+        threading.Thread(target=agg.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{agg.server_address[1]}/camera.pgm"
+        try:
+            with self.assertRaises(ValueError):
+                d.fetch(url, 2)  # 503: no frame yet, one is grabbed now
+            camera.grab()
+            self.assertTrue(d.fetch(url, 2).startswith(b"P5\n320 180\n1\n"))
+        finally:
+            agg.shutdown()
+            agg.server_close()
+            srv.close()
+
+    def test_no_camera_is_a_404(self):
+        agg = a.make_server("127.0.0.1", 0, {"body": b"{}"})
+        threading.Thread(target=agg.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(ValueError):
+                d.fetch(f"http://127.0.0.1:{agg.server_address[1]}/camera.pgm", 2)
+        finally:
+            agg.shutdown()
+            agg.server_close()
 
 
 if __name__ == "__main__":

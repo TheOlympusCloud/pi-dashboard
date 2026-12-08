@@ -48,7 +48,15 @@ if [ "$1" = 1 ]; then  # on the Pi: serve its own dashboard only, and poll gentl
   set_key AGG_POLL 60
   set_key AGG_RUNS_PAGE 50
 fi
-grep -E '^(AGG_SOURCE|AGG_LISTEN|AGG_POLL|MULTICA_SERVER_URL|MULTICA_WORKSPACE_ID)=' "$env"
+grep -E '^(AGG_SOURCE|AGG_LISTEN|AGG_POLL|AGG_PRINTER_URL|MULTICA_SERVER_URL|MULTICA_WORKSPACE_ID)=' "$env"
+# Pillow, for the printer's camera, in a venv of the aggregator's own: no root, and piwheels has it for the Pi B+
+venv=~/pi-dashboard/venv
+if ! "$venv/bin/python" -c 'import PIL, sys; sys.exit(PIL.__version__ != "13.0.0")' 2>/dev/null; then
+  echo "installing Pillow 13.0.0 for the printer's camera (about a minute on a Pi B+)"
+  [ -x "$venv/bin/python" ] || python3 -m venv "$venv" 2>/dev/null || python3 -m venv --without-pip "$venv"
+  "$venv/bin/python" -m pip install -q --only-binary=:all: pillow==13.0.0 \
+    || echo "note: Pillow could not be installed, so the Printer page has no camera"
+fi
 loginctl enable-linger "$USER" 2>/dev/null || echo "note: lingering is off for $USER, so the service starts only at login"
 systemctl --user daemon-reload
 systemctl --user enable pi-dashboard-aggregator >/dev/null

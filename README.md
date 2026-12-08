@@ -2,9 +2,9 @@
 
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
-- `dashboard.py` is the Pi client. It uses the Python standard library only, so nothing is installed on the Pi. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
+- `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
 - Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. Taps do nothing. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
-- `aggregator.py` runs on a lab server and serves the JSON. Its Agents page comes from Multica; the other pages still come from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
+- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included; the Lab page still comes from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
@@ -12,7 +12,7 @@ Why no pygame: on this board it needs SDL2 from apt (root) before it can even im
 
 Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 4 pages are shown, in the order the aggregator sends them.
 
-Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows.
+Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three.
 
 ### Agents page
 
@@ -28,6 +28,17 @@ A page with `agents` (see the contract) is drawn as a fullscreen animated scene:
 - **Drawing:** layers of 1-bit sprites over the mood's plate, composed line by line. The pet itself is a layer, so it can hop and lean; it moves in steps of 4 px, on the dither's grid, so it leaves no seam. Only lines that changed are repainted, only the bytes from their first to their last changed pixel are converted to RGB565, and each draw flushes one band. Changes due within 100 ms (`TICK_MS`) share a draw, so the scene draws at most 10 times a second, the most the panel shows.
 - **No data yet, or a stale aggregator** (every agent `unknown`) is one "lost the feed" reaction, not one per agent.
 - If the art cannot be loaded, the client logs why and shows the Agents page as rows: name, then the issue or the status.
+
+### Printer page
+
+A page with `printer` (see the contract) shows a 3D printer that runs Klipper and Moonraker (here the Elegoo Centauri Carbon with OpenCentauri), its camera and its filament lanes (a CANVAS, through AFC). `printer_page.py` draws it in the Agents scene's ink and paper, with gold for what matters most: the state, the progress, the heaters that are on and the loaded lane.
+
+- **Camera** (top left, 320x180): the printer's camera as a halftone with the Agents art's 4x4 ordered dither. While the page is shown, the client fetches a frame every `DASH_CAMERA` seconds (0.5 by default, see "Measured on the B+") from next to the feed, and repaints only the lines that changed. Without a frame from the last 3 s, the area says why instead of keeping an old picture: `no picture`, `no camera` or `printer offline`.
+- **Print** (right): the state in a badge (`PRINTING`, `PAUSED`, `DONE`, `CANCELLED`, `READY`, `STARTING`, `ERROR`, `OFFLINE`), the file name in two lines, the progress in per cent and as a bar, the time printed, the time left and the layer. In error, Klipper's message.
+- **Temperatures** (middle band): nozzle, bed and chamber, with the target while a heater is on (then in gold).
+- **Lanes** (bottom): per lane a spool in the filament's colour (dark colours get a halftone dot so a black spool still shows on black), the material, the grams left, the filament's name and its status. The loaded lane is framed in gold and marked `LOADED`.
+- **Offline:** when the printer does not answer, the page says `OFFLINE` and shows no value at all, so nothing old looks live.
+- **Drawing:** each part (camera, print, temperatures, lanes) is repainted only when what it shows changes, and a draw flushes one band.
 
 If the aggregator can't be reached or sends something invalid, the last good data stays on screen and a small red square shows in the top right corner until it answers again. Swipes keep working.
 
@@ -63,9 +74,25 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].agents[].since` | no | Unix time the running issue started |
 | `pages[].agents[].done`, `.failed`, `.queued` | no | runs finished and failed since midnight, runs waiting |
 | `pages[].agents[].last`, `.last_title`, `.last_at` | no | the last issue the agent finished, and when (Unix time) |
+| `pages[].printer` | instead of `items` | makes the page the Printer page |
+| `pages[].printer.state` | no | `printing`, `paused`, `complete`, `cancelled`, `standby`, `starting`, `error`, or `offline` (then nothing else is drawn) |
+| `pages[].printer.file`, `.message` | no | the job's file name and Klipper's message (200 characters at most) |
+| `pages[].printer.progress` | no | 0–1 |
+| `pages[].printer.elapsed`, `.left` | no | seconds printed and seconds left |
+| `pages[].printer.layer`, `.layers` | no | the current layer and how many there are |
+| `pages[].printer.temps[]` | no | `name`, `now` and `target` in °C (3 at most); no `target` for a sensor |
+| `pages[].printer.lanes[]` | no | `material`, `color` (`#rrggbb`), `grams` left, filament `name`, `status`, `loaded` (4 at most) |
+| `pages[].printer.camera` | no | a file name next to the feed (`camera.pgm`) that serves the camera's frames: binary PGM, 320x180, a byte a pixel, 0 paper and 1 ink |
 
 ```json
 {"title": "Agents", "agents": [{"name": "Iris", "status": "working", "issue": "OLYMPUS-1", "title": "Enclosure"}, {"name": "Talos", "status": "idle"}]}
+```
+
+```json
+{"title": "Printer", "printer": {"state": "printing", "file": "benchy", "progress": 0.42, "elapsed": 2520, "left": 3480,
+  "layer": 43, "layers": 102, "temps": [{"name": "nozzle", "now": 210, "target": 210}, {"name": "chamber", "now": 31}],
+  "lanes": [{"material": "PLA", "color": "#000000", "grams": 644, "name": "Matte Black", "status": "Ready", "loaded": true}],
+  "camera": "camera.pgm"}}
 ```
 
 The aggregator decides everything shown: which services, how values are formatted, and when something counts as `warn`. So the Pi never needs a change when a page changes. Tokens stay on the aggregator.
@@ -82,13 +109,14 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 |---|---|---|
 | `DASH_URL` | `http://127.0.0.1:8080/dashboard.json` | `http://` or `file://` |
 | `DASH_POLL` | `10` | seconds between polls |
+| `DASH_CAMERA` | `0.5` | seconds between camera frames while the Printer page is shown |
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
 To re-calibrate, tap the four corners of the screen and read the `raw=` values from the log (for a tap, start and end are about the same point).
 
 ## Aggregator
 
-`aggregator.py` runs on a lab server. It uses only the Python standard library (3.11 or newer) and the `multica` CLI. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source yet (Lab, Printer) come from `mock/dashboard.json`.
+`aggregator.py` runs on a lab server or on the Pi. It uses the Python standard library (3.11 or newer), the `multica` CLI when the host has it, and Pillow for the printer's camera. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source (Lab, and Printer without `AGG_PRINTER_URL`) come from `mock/dashboard.json`.
 
 From Multica it serves, for each agent, its name and status; for a working agent the issue it runs and since when; how many runs it finished and failed since midnight and how many wait; and the last issue it finished and when. Nothing else: the aggregator builds these fields itself from run times and issue identifiers and titles, so instructions, MCP config, run results, errors, comments and every other field stay on the server. So does the token. Issue identifiers and titles are cached for 10 minutes. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
@@ -110,6 +138,20 @@ ssh -t admin@<pi-address> sh ~/pi-dashboard/multica-token.sh --pi
 ```
 
 The second command asks for the token at a hidden prompt, stores it in `~/.config/pi-dashboard/multica.env` (mode 600), starts the aggregator, waits until it serves the agents and only then points the dashboard at it. The token then lives on the Pi: run the one-time root setup (`deploy/pi-setup.sh`), which ends the automatic console login, and prefer a token of an account with the least rights and an `https://` server URL, since over `http://` the token crosses the network in clear.
+
+### Printer
+
+With `AGG_PRINTER_URL` set to the printer's Moonraker in `~/pi-dashboard/aggregator.env` (`AGG_PRINTER_URL=http://10.4.7.1` for the Centauri Carbon; then `systemctl --user restart pi-dashboard-aggregator`), the aggregator serves a live Printer page in place of the static one. Every `AGG_PRINTER_POLL` seconds (5) it queries, with GETs only, so nothing is ever sent to the printer: Klipper's state (`webhooks`), the job (`print_stats`, `display_status`), the nozzle, bed and chamber temperatures, and AFC's lanes (`AFC` and each `AFC_lane`: material, colour, weight, filament name and status, and `current_load`, the loaded lane). It asks Moonraker for those fields only, and builds the page's fields by hand. The time left is Fluidd's file estimate, the time printed over the share done. When the printer does not answer, the page is `{"state": "offline"}` and nothing else.
+
+The camera is the first enabled webcam Moonraker lists (`/server/webcams/list`), looked up again after the printer was offline. `GET /camera.pgm` answers at once with the latest frame, or 503 when there is none from the last 2 s, and asks for the next one: snapshots are taken only while the Pi asks for them, so the camera costs nothing while the Printer page is not shown. A frame is the snapshot decoded by libjpeg at half size straight to grey, scaled to 320x180, equalised (the chamber is dark), then dithered with the Agents art's 4x4 matrix. It is sent as a byte a pixel so the Pi colours a line with `bytes.translate`; at a bit a pixel, unpacking the bits in Python cost the B+ 23 ms a frame.
+
+The camera needs Pillow. The installer puts it in a venv of the aggregator's own, `~/pi-dashboard/venv`, without root, and the aggregator runs on that venv's Python. Without Pillow, the page has no camera. The dashboard itself stays standard library only.
+
+Installed on the Pi, by `deploy/install-aggregator.sh`:
+
+| What | Version | Where | Reinstall |
+|---|---|---|---|
+| Pillow | 13.0.0, piwheels' wheel `pillow-13.0.0-cp313-cp313-linux_armv6l.whl`; it uses the system's libraries, all already on Raspberry Pi OS (libjpeg62-turbo 2.1.5 for the JPEG) | `~/pi-dashboard/venv`, a venv of the system's Python 3.13, made with `python3 -m venv` | `ssh admin@<pi-address> rm -rf ~/pi-dashboard/venv`, then `deploy/install-aggregator.sh admin@<pi-address>` (about a minute for Pillow) |
 
 ### Moving to another Multica instance
 
@@ -147,6 +189,18 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 | Agents page, 1 blocked, the rest idle | 3.2 % | 4.0 % | 164 /s | 12.7 MB |
 | Agents page, every agent idle | 1.6 % | 2.4 % | 145 /s | 11.4 MB |
 
+With the Printer page and its camera (a separate dashboard and aggregator on the B+, 60 s windows, the printer printing; CPU from `/proc/<pid>/stat`, so every thread counts; "whole Pi" from `/proc/stat`, so it includes the kernel sending the lines over SPI and the running aggregator's polls):
+
+| Camera (`DASH_CAMERA`) | Frames shown | Dashboard CPU | Aggregator CPU | Whole Pi busy | Lines sent |
+|---|---|---|---|---|---|
+| off | 0 | 1.2 % | 0.5 % | 3.6 % | 31 /s |
+| every 1 s | 1 /s | 3.4 % | 8.2 % | 14.0 % | 202 /s |
+| every 0.5 s (the default) | 2 /s | 6.2 % | 16.1 % | 26.6 % | 387 /s |
+| every 0.33 s | 2.9 /s | 9.8 % | 23.8 % | 39.4 % | 550 /s |
+| every 0.25 s | 3.7 /s | 11.6 % | 31.0 % | 49.3 % | 700 /s |
+
+A frame costs the aggregator about 80 ms of CPU: the snapshot over HTTP 19 ms, the JPEG decode at half size 30 ms, scaling 2 ms, equalising 7 ms, the dither 11 ms. It costs the dashboard 25 to 30 ms: the fetch 7 ms, the checks 3 ms, drawing 19 ms. A snapshot, its conversion and the draw take about 250 ms, so the B+ tops out near 4 frames a second, at half its CPU. The default of 2 a second keeps the camera at about a quarter of the CPU, while the page is shown only. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
+
 The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 
 The draw times and the rows-page CPU figures above were measured with the earlier layout: a status bar with a clock, 8 rows of 30 px and a tab bar.
@@ -163,7 +217,7 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 ## Development
 
 ```sh
-python3 -m unittest        # tests, standard library only
+python3 -m unittest        # tests, standard library only; the camera's tests need Pillow and are skipped without it
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
 python3 assets/agents/tools/preview.py --check      # needs the Pi's console fonts, see --fonts

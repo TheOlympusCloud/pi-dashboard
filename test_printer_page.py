@@ -1,0 +1,191 @@
+import unittest
+
+import dashboard as d
+import printer_page as pp
+from test_dashboard import REJECTED, psf2
+
+INK, PAPER, GOLD = (d.rgb565(*c) for c in (pp.INK, pp.PAPER, pp.GOLD))
+CW, CH = pp.CAMERA[2], pp.CAMERA[3]
+PRINTING = {
+    "state": "printing",
+    "file": "Benchy PLA_0.2mm",
+    "progress": 0.25,
+    "elapsed": 1800,
+    "left": 5400,
+    "layer": 51,
+    "layers": 102,
+    "temps": [
+        {"name": "nozzle", "now": 210, "target": 210},
+        {"name": "bed", "now": 60, "target": 60},
+        {"name": "chamber", "now": 31},
+    ],
+    "lanes": [
+        {"material": "PLA", "color": "#000000", "grams": 644, "name": "HF Matte Black", "status": "Ready"},
+        {"material": "PLA", "color": "#FF0000", "grams": 254, "name": "Red", "status": "In Tool", "loaded": True},
+        {"material": "PETG", "color": "#FFFFFF", "grams": 1000, "name": "White", "status": "Ready"},
+        {"material": "", "status": "Empty"},
+    ],
+    "camera": "camera.pgm",
+}
+
+
+def fonts():
+    """12x24, 8x16 and 6x12 fonts whose every glyph is a solid block."""
+    return tuple(d.Font(psf2([[(1 << w) - 1] * h], w, h, {0: "?"})) for w, h in ((12, 24), (8, 16), (6, 12)))
+
+
+def frame(rows=None):
+    """A camera frame as the aggregator serves it, a PGM of 0 (paper) and 1 (ink): rows of CW-bit ints, leftmost
+    pixel in the top bit, all paper by default."""
+    rows = rows or [0] * CH
+    return b"P5\n%d %d\n1\n" % (CW, CH) + b"".join(bytes(r >> (CW - 1 - x) & 1 for x in range(CW)) for r in rows)
+
+
+def px(screen, x, y):
+    o = (y * d.W + x) * 2
+    return bytes(screen.buf[o : o + 2])
+
+
+class ParseTest(unittest.TestCase):
+    def test_a_print_is_read_with_its_lanes_and_temperatures(self):
+        p = pp.parse(PRINTING)
+        self.assertEqual(p[:7], ("printing", "Benchy PLA_0.2mm", 0.25, 1800, 5400, 51, 102))
+        self.assertEqual(p.temps[2], ("chamber", 31, None))
+        self.assertEqual(p.lanes[1], ("PLA", (255, 0, 0), 254, "Red", "In Tool", True))
+        self.assertEqual(p.lanes[3], ("", None, None, "", "Empty", False))
+        self.assertEqual(p.camera, "camera.pgm")
+
+    def test_missing_and_bad_values_are_unknown_and_long_ones_are_cut(self):
+        p = pp.parse(
+            {
+                "state": "x" * 99,
+                "file": "f" * 999,
+                "progress": 7,
+                "elapsed": -5,
+                "left": "soon",
+                "layer": 1e30,
+                "temps": [{"name": "nozzle", "now": "hot"}] * 9,
+                "lanes": [{"color": "red", "grams": -3, "loaded": "yes"}] * 9,
+                "camera": "../../etc/passwd",
+            }
+        )
+        self.assertEqual((len(p.state), len(p.file), p.progress, p.elapsed, p.left), (16, 200, 1.0, 0, None))
+        self.assertEqual(p.layer, pp.MAX_COUNT)
+        self.assertEqual((len(p.temps), p.temps[0]), (3, ("nozzle", None, None)))
+        self.assertEqual((len(p.lanes), p.lanes[0][1:3], p.lanes[0].loaded), (4, (None, 0), False))
+        self.assertEqual(p.camera, "")  # a file name next to the feed, nothing else
+        self.assertEqual(pp.parse({"camera": "http://elsewhere/x.pbm"}).camera, "")
+
+    def test_offline_is_just_the_state(self):
+        self.assertEqual(pp.parse({"state": "offline"}), pp.Printer("offline"))
+
+    def test_the_feed_page_becomes_a_printer_page(self):
+        ((title, items, printer),) = d.normalise({"pages": [{"title": "Printer", "printer": PRINTING}]})
+        self.assertEqual((title, items, printer.state), ("Printer", (), "printing"))
+
+    def test_bad_printer_pages_are_rejected(self):
+        for bad in ([], "x", {"lanes": ["PLA"]}, {"temps": [3]}):
+            with self.assertRaises(REJECTED, msg=bad):
+                d.normalise({"pages": [{"title": "Printer", "printer": bad}]})
+
+    def test_camera_frames_must_be_the_camera_area(self):
+        self.assertEqual(len(pp.camera_rows(frame())), CH)
+        for bad in (b"", b"P5\n8 8\n1\n" + bytes(64), frame()[:-1], b"P4\n320 180\n" + bytes(CW * CH // 8)):
+            with self.assertRaises(ValueError):
+                pp.camera_rows(bad)
+
+
+class PageTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
+        self.page = pp.PrinterPage(self.screen, *fonts())
+        self.printing = pp.parse(PRINTING)
+
+    def test_first_draw_paints_the_whole_screen_as_one_band(self):
+        self.assertEqual(self.page.draw(self.printing, None, 0), [(0, d.H)])
+        self.assertEqual(self.page.draw(self.printing, None, 1), [])  # nothing changed
+
+    def test_a_temperature_change_repaints_only_the_temperatures(self):
+        self.page.draw(self.printing, None, 0)
+        warmer = self.printing._replace(temps=(("nozzle", 211, 210), *self.printing.temps[1:]))
+        ((y0, y1),) = self.page.draw(warmer, None, 1)
+        self.assertGreaterEqual(y0, CH)
+        self.assertLessEqual(y1, pp.LANES_Y)
+
+    def test_a_new_frame_repaints_only_the_camera_lines_that_changed(self):
+        rows = [0] * CH
+        self.page.draw(self.printing, (pp.camera_rows(frame(rows)), 0), 0)
+        rows[7] = 1 << (CW - 1)  # the top-left pixel of line 7
+        self.assertEqual(self.page.draw(self.printing, (pp.camera_rows(frame(rows)), 1), 1), [(7, 8)])
+        self.assertEqual((px(self.screen, 0, 7), px(self.screen, 1, 7)), (INK, PAPER))
+
+    def test_an_old_frame_or_an_offline_printer_shows_no_picture(self):
+        rows = [(1 << CW) - 1] * CH  # all ink
+        self.page.draw(self.printing, (pp.camera_rows(frame(rows)), 0), 0)
+        self.assertEqual(px(self.screen, CW // 2, 3), INK)
+        self.page.draw(self.printing, (pp.camera_rows(frame(rows)), 0), pp.CAMERA_STALE + 1)
+        self.assertEqual(px(self.screen, CW // 2, 3), PAPER)  # the placeholder, not the old picture
+        self.page.draw(self.printing, (pp.camera_rows(frame(rows)), 9), 9)
+        self.page.draw(pp.Printer("offline"), (pp.camera_rows(frame(rows)), 9), 9)
+        self.assertEqual(px(self.screen, CW // 2, 3), PAPER)
+
+    def test_the_state_the_progress_and_the_loaded_lane_are_gold(self):
+        self.page.draw(self.printing, None, 0)
+        x, y = pp.INFO_X, pp.BADGE_Y
+        self.assertEqual(px(self.screen, x, y), GOLD)  # the state's badge
+        self.assertEqual(px(self.screen, x, pp.BAR_Y), GOLD)  # the progress bar
+        self.assertEqual(px(self.screen, x + pp.BAR_W - 1, pp.BAR_Y), PAPER)  # 25 % of it
+        lane_w = d.W // 4
+        self.assertEqual(px(self.screen, lane_w + 2, pp.LANES_Y + 2), GOLD)  # the loaded lane's frame
+        self.assertNotEqual(px(self.screen, 2, pp.LANES_Y + 2), GOLD)
+        self.page.draw(pp.Printer("offline"), None, 1)
+        self.assertEqual(px(self.screen, x, y), INK)  # not gold: nothing is going on
+
+    def test_a_spool_shows_its_filament_colour(self):
+        self.page.draw(self.printing, None, 0)
+        cx, cy = pp.spool_centre(1)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 4, cy), d.rgb565(255, 0, 0))
+        cx, cy = pp.spool_centre(3)  # an empty lane: no filament
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 4, cy), PAPER)
+
+    def test_reset_repaints_everything(self):
+        self.page.draw(self.printing, None, 0)
+        self.page.reset()
+        self.assertEqual(self.page.draw(self.printing, None, 1), [(0, d.H)])
+
+
+class DashboardPrinterTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
+        big, small, tiny = fonts()
+        self.dash = d.Dashboard(self.screen, big, printer=pp.PrinterPage(self.screen, big, small, tiny))
+        self.pages = [("Lab", (("nas", "up", "ok", None),), None), ("Printer", (), pp.parse(PRINTING))]
+
+    def test_the_camera_is_fetched_next_to_the_feed_only_while_the_printer_page_is_shown(self):
+        self.dash.set_data(self.pages, 0)
+        self.assertIsNone(self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
+        self.dash.swipe((300, 100), (100, 100))
+        self.assertEqual(
+            self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"), "http://127.0.0.1:8080/camera.pgm"
+        )
+        self.assertEqual(
+            self.dash.camera_url("file:///home/admin/mock/dashboard.json"), "file:///home/admin/mock/camera.pgm"
+        )
+        self.dash.set_data([self.pages[0], ("Printer", (), pp.Printer("offline", camera="camera.pgm"))], 1)
+        self.assertIsNone(self.dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
+
+    def test_the_printer_page_draws_the_camera_and_rows_come_back_whole(self):
+        self.dash.set_data(self.pages, 0)
+        self.dash.draw(0)
+        self.dash.swipe((300, 100), (100, 100))
+        self.dash.set_camera(frame([(1 << CW) - 1] * CH), 0)
+        self.assertEqual(self.dash.draw(0), [(0, d.H)])
+        self.assertEqual(px(self.screen, 5, 5), INK)
+        self.dash.set_camera(b"garbage", 0.5)  # a bad frame keeps the last good one
+        self.assertEqual(self.dash.draw(0.5), [])
+        self.dash.swipe((100, 100), (300, 100))
+        self.assertEqual(sum(b - a for a, b in self.dash.draw(1)), d.H)  # every row repainted over the page
+
+
+if __name__ == "__main__":
+    unittest.main()

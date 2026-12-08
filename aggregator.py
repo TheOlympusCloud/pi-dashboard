@@ -7,13 +7,21 @@ each agent's name and status, the identifier and title of the issue it runs and 
 times of both, and counts of its runs are served; instructions, MCP config, run results, errors, comments and
 everything else stay in this process. Point it at another Multica instance with those three variables.
 
-Pages that have no source yet (Lab, Printer) come from the static file in AGG_STATIC.
+Printer: with AGG_PRINTER_URL, the Printer page comes from Moonraker (Klipper, and AFC for the filament lanes), read
+with GETs only. Its camera's snapshots are served to the Pi as halftone frames, GET /camera.pgm, while the Pi asks
+for them; that needs Pillow, without it the page has no camera.
+
+Pages that have no live source (Lab, and Printer without AGG_PRINTER_URL) come from the static file in AGG_STATIC.
 """
 
 import datetime
+import functools
 import http.client
 import http.server
+import importlib.util
+import io
 import json
+import math
 import os
 import re
 import shlex
@@ -38,6 +46,25 @@ RUNS_PAGE = runs_page(os.environ.get("AGG_RUNS_PAGE"))
 RUNS_PAGES = max(1, 1000 // RUNS_PAGE)  # a day of up to 1000 runs per agent is counted
 MAX_BODY = 4 << 20  # bytes of one HTTP response
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
+PUBLISH = threading.Lock()  # the Multica and printer polls both rebuild the served document
+
+# Moonraker's query: only the objects and fields the Printer page shows
+PRINTER_QUERY = (
+    "webhooks=state,state_message"
+    "&print_stats=state,filename,print_duration,message,info"
+    "&display_status=progress"
+    "&extruder=temperature,target"
+    "&heater_bed=temperature,target"
+    "&temperature_sensor%20chamber=temperature"
+    "&AFC=lanes,current_load"
+)
+LANE_FIELDS = "material,color,weight,filament_name,filament_status"
+TEMPS = (("nozzle", "extruder"), ("bed", "heater_bed"), ("chamber", "temperature_sensor chamber"))
+MAX_LANES = 8
+CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
+CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
+MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
+BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]  # the Agents art's 4x4 ordered dither
 
 
 class MulticaHTTP:
@@ -183,10 +210,21 @@ def agents_page(run, cache, now, midnight):
     return {"title": "Agents", "agents": agents}
 
 
-def document(static, agents):
-    """The static pages with the live Agents page in place of a static one of that title, or appended."""
-    pages = [agents if p.get("title") == agents["title"] else p for p in static]
-    return {"pages": pages if agents in pages else [*pages, agents]}
+def document(static, *live):
+    """The static pages with each live page in place of a static one of its title, or appended."""
+    unplaced = {p["title"]: p for p in live}
+    pages = [unplaced.pop(p.get("title"), p) for p in static]
+    return {"pages": [*pages, *unplaced.values()]}
+
+
+def publish(feed, static):
+    """Rebuilds feed["body"] from the latest live pages."""
+    with PUBLISH:
+        live = [
+            feed.get("served", {"title": "Agents", "agents": []}),
+            *([feed["printer"]] if "printer" in feed else []),
+        ]
+        feed["body"] = json.dumps(document(static, *live)).encode()
 
 
 def stale(page):
@@ -209,19 +247,222 @@ def refresh(feed, static, run):
     except Exception as e:  # noqa: BLE001 - any failure only means the data is getting old
         feed["failures"], error = feed.get("failures", 0) + 1, e
     page = feed.get("agents", {"title": "Agents", "agents": []})
-    feed["body"] = json.dumps(document(static, stale(page) if feed["failures"] >= STALE_POLLS else page)).encode()
+    feed["served"] = stale(page) if feed["failures"] >= STALE_POLLS else page
+    publish(feed, static)
     return error
+
+
+def http_get(url, timeout=5, limit=MAX_BODY):
+    """The body of a GET on url; raises unless the reply is a 200 of at most limit bytes."""
+    parts = urllib.parse.urlsplit(url)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = kind(parts.hostname, parts.port, timeout=timeout)
+    try:
+        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
+        reply = conn.getresponse()
+        body = reply.read(limit + 1)
+    finally:
+        conn.close()
+    if reply.status != 200 or len(body) > limit:
+        raise OSError(f"GET {parts.path}: HTTP {reply.status}" + (" (too large)" if len(body) > limit else ""))
+    return body
+
+
+def moonraker(url):
+    """get(path) -> the "result" object of a GET on the Moonraker at url. Only ever GETs, so nothing is changed."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("AGG_PRINTER_URL must be http(s)://host[:port]")
+
+    def get(path):
+        out = json.loads(http_get(url.rstrip("/") + path)).get("result")
+        if not isinstance(out, dict):
+            raise ValueError(f"GET {path}: no result object")  # noqa: TRY004 - bad data, like the agents' reads
+        return out
+
+    return get
+
+
+def _number(v):
+    """A finite number from the printer, else None."""
+    ok = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    return v if ok else None
+
+
+def _text(v, limit):
+    return "" if v is None else str(v)[:limit]
+
+
+def printer_page(get):
+    """The Printer page from Moonraker, read with get(path); builds every field by hand, so nothing else leaks.
+
+    The state; for a job its file, progress, time printing, time left and layer; the nozzle, bed and chamber
+    temperatures; and the filament lanes AFC reports (a CANVAS): material, colour, grams left, filament name,
+    status and which one is loaded.
+    """
+    status = get(f"/printer/objects/query?{PRINTER_QUERY}")["status"]
+    hooks, job = status.get("webhooks") or {}, status.get("print_stats") or {}
+    out = {"state": _text(job.get("state"), 16)}
+    if hooks.get("state") != "ready":  # Klipper is starting, shut down or in error: say so, with its reason
+        out = {"state": "starting" if hooks.get("state") == "startup" else "error"}
+        out["message"] = _text(hooks.get("state_message"), MAX_TITLE)
+    elif job.get("message"):
+        out["message"] = _text(job["message"], MAX_TITLE)
+    if job.get("filename") and job.get("state") != "standby":
+        out["file"] = os.path.splitext(os.path.basename(str(job["filename"])))[0][:MAX_TITLE]
+        progress = _number((status.get("display_status") or {}).get("progress"))
+        elapsed = _number(job.get("print_duration"))
+        if progress is not None:
+            out["progress"] = progress = round(min(max(progress, 0.0), 1.0), 4)
+        if elapsed is not None:
+            out["elapsed"] = elapsed = int(max(elapsed, 0))
+            if progress and progress < 1 and elapsed:  # Fluidd's file estimate: time so far over share done
+                out["left"] = int(elapsed / progress - elapsed)
+        info = job.get("info") or {}
+        layers = _number(info.get("total_layer"))
+        if layers and layers > 0:
+            out["layer"], out["layers"] = int(_number(info.get("current_layer")) or 0), int(layers)
+    out["temps"] = []
+    for name, key in TEMPS:
+        if isinstance(status.get(key), dict):
+            temp = {"name": name}
+            for field, label in (("temperature", "now"), ("target", "target")):
+                if (v := _number(status[key].get(field))) is not None:
+                    temp[label] = round(v)
+            out["temps"].append(temp)
+    afc = status.get("AFC") or {}
+    names = [str(n) for n in afc.get("lanes") or []][:MAX_LANES]
+    out["lanes"] = []
+    if names:
+        query = "&".join(f"AFC_lane%20{urllib.parse.quote(n, safe='')}={LANE_FIELDS}" for n in names)
+        got = get(f"/printer/objects/query?{query}")["status"]
+        for n in names:
+            raw = got.get(f"AFC_lane {n}") or {}
+            lane = {"material": _text(raw.get("material"), 16)}
+            if isinstance(raw.get("color"), str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", raw["color"]):
+                lane["color"] = raw["color"]
+            if (grams := _number(raw.get("weight"))) is not None:
+                lane["grams"] = max(round(grams), 0)
+            lane["name"], lane["status"] = _text(raw.get("filament_name"), 40), _text(raw.get("filament_status"), 16)
+            if n == afc.get("current_load"):
+                lane["loaded"] = True
+            out["lanes"].append(lane)
+    return out
+
+
+def snapshot_url(get, url):
+    """The snapshot URL of the printer's first enabled webcam, as Moonraker lists it; None without one."""
+    for cam in get("/server/webcams/list").get("webcams") or []:
+        if isinstance(cam, dict) and cam.get("enabled", True) and cam.get("snapshot_url"):
+            return urllib.parse.urljoin(url.rstrip("/") + "/", str(cam["snapshot_url"]))
+    return None
+
+
+def printer_refresh(feed, static, get, url, camera):
+    """One printer poll: rebuilds the Printer page and returns the error, if any.
+
+    An unreachable printer is served as offline and nothing else, so old values never look live. The camera's
+    snapshot URL is looked up again once the printer is back.
+    """
+    try:
+        page = printer_page(get)
+        if camera is not None:
+            camera.url = camera.url or snapshot_url(get, url)
+            if camera.url:
+                page["camera"] = "camera.pgm"
+        error = None
+    except Exception as e:  # noqa: BLE001 - any failure means the printer is out of reach
+        page, error = {"state": "offline"}, e
+        if camera is not None:
+            camera.url = None
+    feed["printer"] = {"title": "Printer", "printer": page}
+    publish(feed, static)
+    return error
+
+
+@functools.lru_cache(maxsize=2)
+def _screen(w, h):
+    """The ordered dither's thresholds over a w x h area, as a Pillow image."""
+    from PIL import Image
+
+    img = Image.new("L", (w, h))
+    img.putdata([(BAYER[y % 4][x % 4] * 2 + 1) * 8 for y in range(h) for x in range(w)])
+    return img
+
+
+def halftone(jpeg, size=CAMERA):
+    """A JPEG snapshot -> binary PGM of size: grey, equalised (the chamber is dark), then the 4x4 ordered dither
+    of the Agents art. A byte a pixel, 1 ink (the light colour) or 0 paper, so the Pi colours a line with two
+    bytes.translate calls instead of a Python loop (23 ms a frame on the B+)."""
+    from PIL import Image, ImageChops, ImageOps  # only the camera needs Pillow
+
+    img = Image.open(io.BytesIO(jpeg))
+    if img.width * img.height > 4096 * 4096:
+        raise ValueError(f"snapshot of {img.width}x{img.height} is too large")
+    img.draft("L", size)  # libjpeg decodes at 1/2, 1/4 or 1/8 straight to grey: a quarter of the full decode's CPU
+    # nearest: 2 ms instead of bilinear's 13 on the B+, and the same picture once dithered
+    grey = ImageOps.equalize(img.convert("L").resize(size, Image.NEAREST))
+    ink = ImageChops.subtract(grey, _screen(*size)).point(lambda v: 1 if v else 0)
+    return b"P5\n%d %d\n1\n" % size + ink.tobytes()
+
+
+class Camera:
+    """The printer's camera as halftone frames for the Pi, grabbed only while the Pi asks for them.
+
+    frame() answers the Pi: the last frame while it is fresh, and it asks for the next one; grab(), on the camera's
+    own thread, takes a snapshot when one was asked for. So the Pi gets a frame at once, the frame rate follows its
+    requests, and the camera costs nothing while the Printer page is not shown. url is the snapshot URL, None
+    while unknown.
+    """
+
+    def __init__(self):
+        self.url, self.error, self.clock = None, None, time.monotonic
+        self.wanted, self.last = threading.Event(), (-math.inf, None)
+
+    def frame(self):
+        self.wanted.set()
+        at, pgm = self.last
+        return pgm if self.clock() - at <= CAMERA_FRESH else None
+
+    def grab(self):
+        """Takes one snapshot if one was asked for since the last; returns whether it did."""
+        if not self.wanted.is_set():
+            return False
+        self.wanted.clear()
+        url, pgm, self.error = self.url, None, None
+        try:
+            pgm = halftone(http_get(url, 3, MAX_SNAPSHOT)) if url else None
+        except Exception as e:  # noqa: BLE001 - no frame rather than an old one
+            self.error = e
+        self.last = (self.clock(), pgm)
+        return True
+
+    def run(self):
+        failing = None
+        while True:
+            self.wanted.wait()
+            self.grab()
+            if (self.error is not None) != failing:
+                failing = self.error is not None
+                print(f"camera: {type(self.error).__name__}: {self.error}" if failing else "camera: ok", flush=True)
 
 
 def make_server(host, port, feed):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.split("?")[0] != "/dashboard.json":
+            path, camera = self.path.split("?")[0], feed.get("camera")
+            if path == "/dashboard.json":
+                body, kind = feed["body"], "application/json"
+            elif path == "/camera.pgm" and camera:
+                body, kind = camera.frame(), "image/x-portable-graymap"
+                if body is None:
+                    self.send_error(503)  # no fresh frame yet: one is being grabbed
+                    return
+            else:
                 self.send_error(404)
                 return
-            body = feed["body"]
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -248,22 +489,38 @@ def main():
     if os.environ.get("AGG_STATIC"):
         with open(os.environ["AGG_STATIC"], encoding="utf-8") as f:
             static = json.load(f)["pages"]
-    feed = {"body": json.dumps(document(static, {"title": "Agents", "agents": []})).encode()}
+    feed = {}
+    printer = os.environ.get("AGG_PRINTER_URL")
+    if printer:
+        get, camera = moonraker(printer), None
+        if importlib.util.find_spec("PIL"):
+            feed["camera"] = camera = Camera()
+            threading.Thread(target=camera.run, daemon=True).start()
+        else:
+            print("camera: off, Pillow is not installed", flush=True)
+        feed["printer"] = {"title": "Printer", "printer": {"state": "offline"}}
+    publish(feed, static)
 
-    def poll_forever():
+    def poll_forever(name, step, every):
         failing = None
         while True:
-            e = refresh(feed, static, run)
+            e = step()
             if (e is not None) != failing:
                 failing = e is not None
                 if e is None:
-                    print("multica: ok", flush=True)
+                    print(f"{name}: ok", flush=True)
                 else:  # stderr only: the CLI's stdout carries the full agent records
                     err = (getattr(e, "stderr", None) or b"").decode(errors="replace").strip()[:200]
-                    print(f"multica: {type(e).__name__}: {e} {err}", flush=True)
-            time.sleep(poll)
+                    print(f"{name}: {type(e).__name__}: {e} {err}", flush=True)
+            time.sleep(every)
 
-    threading.Thread(target=poll_forever, daemon=True).start()
+    threading.Thread(
+        target=poll_forever, args=("multica", lambda: refresh(feed, static, run), poll), daemon=True
+    ).start()
+    if printer:
+        step = functools.partial(printer_refresh, feed, static, get, printer, camera)
+        every = float(os.environ.get("AGG_PRINTER_POLL", "5"))
+        threading.Thread(target=poll_forever, args=("printer", step, every), daemon=True).start()
     make_server(host, int(port), feed).serve_forever()
 
 

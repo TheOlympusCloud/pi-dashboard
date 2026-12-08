@@ -4,7 +4,8 @@ Documentation=https://github.com/TheOlympusCloud/pi-dashboard
 
 [Service]
 WorkingDirectory=%h/pi-dashboard
-ExecStart=/usr/bin/python3 -I aggregator.py
+# The installer's venv: the standard library plus Pillow, for the printer's camera
+ExecStart=%h/pi-dashboard/venv/bin/python -I aggregator.py
 EnvironmentFile=%h/pi-dashboard/aggregator.env
 # MULTICA_TOKEN lives only in this file (mode 600), never in the repo or the unit
 EnvironmentFile=%h/.config/pi-dashboard/multica.env
