@@ -918,6 +918,10 @@ def clean(raw):
     p["temps"] = _items(
         raw, "temps", {"name": (str, ""), "now": (float, 0), "high": (float, None), "crit": (float, None)}
     )
+    for t in p["temps"]:  # the sensors screen divides by these: a limit below 1 °C is drawn as unknown
+        for k in ("high", "crit"):
+            if t.get(k, 1) < 1:
+                del t[k]
     p["fans"] = _items(raw, "fans", {"name": (str, ""), "rpm": (int, 0)})
     p["checks"] = _items(raw, "checks", {"name": (str, ""), "status": (str, ""), "reason": (str, "")})
     p["alerts"] = _items(raw, "alerts", {"severity": (str, ""), "reason": (str, ""), "since": (str, "")})

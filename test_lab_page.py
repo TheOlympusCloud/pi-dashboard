@@ -58,6 +58,10 @@ class ParseTest(unittest.TestCase):
             lambda p: p["net"][0]["guests"][0].update(id=1e308),
             lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 1e308, "high": 80, "crit": 100}),
             lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 50, "high": 1e308}),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 50, "crit": 1e-310}),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 50, "crit": -1e-310}),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 1e12, "crit": 1e-300}),
+            lambda p: p["temps"].insert(1, {"name": "CPU Core 0", "now": 50, "high": 1e12, "crit": 1e-300}),
         ):
             raw = served()
             change(raw)

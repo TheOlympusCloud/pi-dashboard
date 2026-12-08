@@ -53,7 +53,7 @@ class ParseTest(unittest.TestCase):
 
     def test_odd_values_are_cleaned_so_every_screen_draws(self):
         page = view()
-        odd = (None, "x", -5, 1e308, float("nan"), True, [], {}, 2**70)
+        odd = (None, "x", -5, 1e308, 1e-310, float("nan"), True, [], {}, 2**70)
         fields = ["price", "hashrate", "shares", "last_share", "coin", "avg", "balance", "earned", "rewards"]
         fields += ["payments", "history", "prices", "workers", "pool", "network"]
         for field, value in itertools.product(fields, odd):
