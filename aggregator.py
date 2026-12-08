@@ -11,6 +11,8 @@ Printer: with AGG_PRINTER_URL, the Printer page comes from Moonraker (Klipper, a
 with GETs only. Its camera's snapshots are served to the Pi as halftone frames, GET /camera.pgm, while the Pi asks
 for them; that needs Pillow, without it the page has no camera.
 
+Spools: with AGG_SPOOLMAN_URL, a Spools page lists the spools Spoolman holds (not archived), read with GETs only.
+
 Pages that have no live source (Lab, and Printer without AGG_PRINTER_URL) come from the static file in AGG_STATIC.
 """
 
@@ -65,6 +67,7 @@ CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
 CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]  # the Agents art's 4x4 ordered dither
+MAX_SPOOLS = 100
 
 
 class MulticaHTTP:
@@ -220,10 +223,8 @@ def document(static, *live):
 def publish(feed, static):
     """Rebuilds feed["body"] from the latest live pages."""
     with PUBLISH:
-        live = [
-            feed.get("served", {"title": "Agents", "agents": []}),
-            *([feed["printer"]] if "printer" in feed else []),
-        ]
+        live = [feed.get("served", {"title": "Agents", "agents": []})]
+        live += [feed[k] for k in ("printer", "spools") if k in feed]
         feed["body"] = json.dumps(document(static, *live)).encode()
 
 
@@ -380,6 +381,62 @@ def printer_refresh(feed, static, get, url, camera):
     return error
 
 
+def spoolman(url):
+    """get() -> the spools Spoolman at url lists (not archived), as parsed JSON. Only ever GETs."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("AGG_SPOOLMAN_URL must be http(s)://host[:port]")
+
+    def get():
+        spools = json.loads(http_get(url.rstrip("/") + "/api/v1/spool"))
+        if not isinstance(spools, list):
+            raise ValueError("GET /api/v1/spool: expected a JSON list")  # noqa: TRY004 - bad data
+        return spools
+
+    return get
+
+
+def spools_page(spools):
+    """The Spools page's object from Spoolman's spools; builds every field by hand, so nothing else leaks.
+
+    Per spool: material, vendor, filament name, colour (the first of several), grams left and grams when full;
+    sorted by material, then filament, so spools of one filament sit together, the emptiest first.
+    """
+    out = []
+    for raw in spools:
+        if not isinstance(raw, dict) or raw.get("archived"):
+            continue
+        filament = raw.get("filament") or {}
+        one = {
+            "material": _text(filament.get("material"), 16),
+            "vendor": _text((filament.get("vendor") or {}).get("name"), 24),
+            "name": _text(filament.get("name"), 40),
+        }
+        hexes = [str(filament.get("color_hex") or ""), *str(filament.get("multi_color_hexes") or "").split(",")]
+        color = next((h[:6] for h in hexes if re.fullmatch(r"[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?", h)), None)
+        if color:
+            one["color"] = f"#{color}"
+        if (grams := _number(raw.get("remaining_weight"))) is not None:
+            one["grams"] = max(round(grams), 0)
+        full = _number(raw.get("initial_weight"))
+        full = _number(filament.get("weight")) if full is None else full
+        one["initial"] = max(round(full or 0), 0)
+        out.append(one)
+    out.sort(key=lambda s: (s["material"].lower(), s["vendor"].lower(), s["name"].lower(), s.get("grams", 0)))
+    return {"state": "ok", "spools": out[:MAX_SPOOLS]}
+
+
+def spools_refresh(feed, static, get):
+    """One Spoolman poll: rebuilds the Spools page and returns the error, if any; unreachable, it is offline."""
+    try:
+        page, error = spools_page(get()), None
+    except Exception as e:  # noqa: BLE001 - any failure means Spoolman is out of reach
+        page, error = {"state": "offline"}, e
+    feed["spools"] = {"title": "Spools", "spoolman": page}
+    publish(feed, static)
+    return error
+
+
 @functools.lru_cache(maxsize=2)
 def _screen(w, h):
     """The ordered dither's thresholds over a w x h area, as a Pillow image."""
@@ -499,6 +556,9 @@ def main():
         else:
             print("camera: off, Pillow is not installed", flush=True)
         feed["printer"] = {"title": "Printer", "printer": {"state": "offline"}}
+    spools = os.environ.get("AGG_SPOOLMAN_URL")
+    if spools:
+        feed["spools"] = {"title": "Spools", "spoolman": {"state": "offline"}}
     publish(feed, static)
 
     def poll_forever(name, step, every):
@@ -521,6 +581,10 @@ def main():
         step = functools.partial(printer_refresh, feed, static, get, printer, camera)
         every = float(os.environ.get("AGG_PRINTER_POLL", "5"))
         threading.Thread(target=poll_forever, args=("printer", step, every), daemon=True).start()
+    if spools:
+        step = functools.partial(spools_refresh, feed, static, spoolman(spools))
+        every = float(os.environ.get("AGG_SPOOLMAN_POLL", "60"))
+        threading.Thread(target=poll_forever, args=("spoolman", step, every), daemon=True).start()
     make_server(host, int(port), feed).serve_forever()
 
 

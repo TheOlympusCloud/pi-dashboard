@@ -9,7 +9,7 @@ Every page fills the screen; a horizontal swipe moves to the next or previous
 page. The Agents page is an animated 1-bit scene (agents_scene.py, assets/agents):
 only the lines that changed are repainted, and only while it is shown. The Printer
 page (printer_page.py) shows the printer's camera, fetched next to the feed only
-while that page is shown.
+while that page is shown; the Spools page, the spools Spoolman holds.
 """
 
 import json
@@ -186,13 +186,16 @@ def normalise(doc):
     """Aggregator JSON -> [(title, ((name, value, state, progress), ...), scene), ...]; raises on a bad shape.
 
     scene is what draws the page instead of rows: None, a tuple of agents_scene.Agent for an Agents page (its
-    items mirror the agents as rows), or a printer_page.Printer for a Printer page (no items).
+    items mirror the agents as rows), a printer_page.Printer for a Printer page or a printer_page.Spools for a Spools
+    page (neither has items).
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
         agents, raw = None, p.get("items")
         if "printer" in p:
             agents, raw = printer_page.parse(p["printer"]), ()
+        elif "spoolman" in p:
+            agents, raw = printer_page.parse_spools(p["spoolman"]), ()
         elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
@@ -275,8 +278,8 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None, printer=None):
-        self.s, self.font, self.panel, self.printer_view = screen, font, panel, printer
+    def __init__(self, screen, font, panel=None, printer=None, spools=None):
+        self.s, self.font, self.panel, self.printer_view, self.spools_view = screen, font, panel, printer, spools
         self.pages, self.page = [], 0
         self.failing, self.badge = False, False
         self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
@@ -297,12 +300,19 @@ class Dashboard:
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
         scene = self.pages[self.page][2] if self.panel and self.pages else None
-        return None if isinstance(scene, printer_page.Printer) else scene
+        return None if isinstance(scene, printer_page.Printer | printer_page.Spools) else scene
+
+    def _shown(self, kind, view):
+        scene = self.pages[self.page][2] if view and self.pages else None
+        return scene if isinstance(scene, kind) else None
 
     def printer(self):
         """The current page's printer when the Printer page is shown; None otherwise."""
-        scene = self.pages[self.page][2] if self.printer_view and self.pages else None
-        return scene if isinstance(scene, printer_page.Printer) else None
+        return self._shown(printer_page.Printer, self.printer_view)
+
+    def spools(self):
+        """The current page's spools when the Spools page is shown; None otherwise."""
+        return self._shown(printer_page.Spools, self.spools_view)
 
     def camera_url(self, feed_url):
         """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
@@ -328,20 +338,20 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, printer, done = self.agents(), self.printer(), []
-        if self.badge and not self.failing:  # back online: repaint what the mark covers
+        agents, printer, spools, done = self.agents(), self.printer(), self.spools(), []
+        views = ((self.panel, agents), (self.printer_view, printer), (self.spools_view, spools))
+        for view, shown in views:  # a view not shown, or back online (repaint what the mark covers): paint it all
+            if view and (shown is None or self.badge and not self.failing):
+                view.reset()
+        if self.badge and not self.failing:
             self.badge = False
             self.drawn.pop(0, None)
-            for view in (self.panel, self.printer_view):
-                if view:
-                    view.reset()
-        if agents is None and self.panel:
-            self.panel.reset()
-        if printer is None and self.printer_view:
-            self.printer_view.reset()
-        if printer is not None:
+        if printer is not None or spools is not None:
             self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
-            done += self.printer_view.draw(printer, self.frame, now)
+            if printer is not None:
+                done += self.printer_view.draw(printer, self.frame, now)
+            else:
+                done += self.spools_view.draw(spools, now)
         elif agents is None:
             for i in range(ROWS):
                 y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
@@ -417,7 +427,8 @@ def main():
         print(f"agent art not loaded: {type(e).__name__}: {e}", flush=True)
         panel = None
 
-    dash = Dashboard(screen, big, panel, printer_page.PrinterPage(screen, big, small, tiny))
+    pages = (printer_page.PrinterPage(screen, big, small, tiny), printer_page.SpoolsPage(screen, big, small, tiny))
+    dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H)
     next_poll, next_camera, was_ok = 0.0, 0.0, None
     while True:

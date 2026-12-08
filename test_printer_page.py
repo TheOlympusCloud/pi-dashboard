@@ -187,5 +187,79 @@ class DashboardPrinterTest(unittest.TestCase):
         self.assertEqual(sum(b - a for a, b in self.dash.draw(1)), d.H)  # every row repainted over the page
 
 
+def spools(n, grams=500):
+    return {
+        "state": "ok",
+        "spools": [
+            {
+                "material": "PLA",
+                "vendor": "Kingroon",
+                "name": "Black",
+                "color": "#FF0000",
+                "grams": grams,
+                "initial": 1000,
+            }
+        ]
+        * n,
+    }
+
+
+class SpoolsTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = d.Screen(d.W, d.H, bytearray(d.W * d.H * 2))
+        self.page = pp.SpoolsPage(self.screen, *fonts())
+
+    def test_spools_are_read_bounded_and_checked(self):
+        raw = {"state": "ok", "spools": [{"material": "P" * 40, "color": "#00ff00", "grams": -4, "initial": "x"}] * 200}
+        got = pp.parse_spools(raw)
+        self.assertEqual((got.state, len(got.spools)), ("ok", pp.MAX_SPOOLS))
+        self.assertEqual(got.spools[0], ("P" * 16, "", "", (0, 255, 0), 0, None))
+        self.assertEqual(pp.parse_spools({"state": "offline"}), pp.Spools("offline", ()))
+        ((title, items, scene),) = d.normalise({"pages": [{"title": "Spools", "spoolman": spools(2)}]})
+        self.assertEqual((title, items, len(scene.spools)), ("Spools", (), 2))
+        with self.assertRaises(REJECTED):
+            d.normalise({"pages": [{"title": "Spools", "spoolman": {"spools": ["PLA"]}}]})
+
+    def test_a_card_per_spool_with_its_colour_and_a_gold_bar_of_what_is_left(self):
+        self.assertEqual(self.page.draw(pp.parse_spools(spools(3, grams=250)), 0), [(0, d.H)])
+        self.assertEqual(self.page.draw(pp.parse_spools(spools(3, grams=250)), 1), [])  # nothing changed
+        self.assertEqual(px(self.screen, 8, 4), GOLD)  # the page's badge
+        cx, cy = pp.card_spool(2)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 4, cy), d.rgb565(255, 0, 0))
+        x, y = pp.card_bar(2)
+        self.assertEqual((px(self.screen, x, y + 1), px(self.screen, x + pp.CARD_BAR // 4 + 1, y + 1)), (GOLD, PAPER))
+        cx, cy = pp.card_spool(3)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), PAPER)  # no fourth spool
+
+    def test_a_full_spool_of_unknown_colour_is_dotted_and_an_empty_one_is_not(self):
+        raw = spools(2)
+        raw["spools"] = [{"grams": 900}, {"grams": 0}]
+        self.page.draw(pp.parse_spools(raw), 0)
+        for i, want in ((0, INK), (1, PAPER)):
+            cx, cy = pp.card_spool(i)
+            self.assertEqual(px(self.screen, cx - 12, cy + 1), want)
+
+    def test_more_spools_than_cards_end_in_a_count_of_the_rest(self):
+        self.page.draw(pp.parse_spools(spools(pp.CARDS)), 0)
+        cx, cy = pp.card_spool(pp.CARDS - 1)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), INK)  # the last card is a spool
+        self.page.draw(pp.parse_spools(spools(pp.CARDS + 5)), 1)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), PAPER)  # now it says "+6 more"
+
+    def test_an_unreachable_spoolman_shows_no_spools(self):
+        self.page.draw(pp.parse_spools({"state": "offline"}), 0)
+        self.assertEqual(px(self.screen, 8, 4), INK)
+        cx, cy = pp.card_spool(0)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), PAPER)
+
+    def test_the_dashboard_shows_the_spools_page(self):
+        big, small, tiny = fonts()
+        dash = d.Dashboard(self.screen, big, spools=pp.SpoolsPage(self.screen, big, small, tiny))
+        dash.set_data([("Spools", (), pp.parse_spools(spools(1)))], 0)
+        self.assertEqual(dash.draw(0), [(0, d.H)])
+        self.assertEqual(px(self.screen, 8, 4), GOLD)
+        self.assertIsNone(dash.camera_url("http://127.0.0.1:8080/dashboard.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

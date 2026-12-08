@@ -639,5 +639,137 @@ class CameraTest(unittest.TestCase):
             agg.server_close()
 
 
+# --- the Spools page ---------------------------------------------------------------------------------------------
+
+
+def spool(id_, vendor, name, material, color, grams, **more):
+    """A spool as Spoolman's /api/v1/spool lists it, with fields the page must not carry."""
+    filament = {
+        "name": name,
+        "material": material,
+        "vendor": {"name": vendor, "extra": {"k": SECRET}},
+        "weight": 1000.0,
+    }
+    filament |= {"color_hex": color, "price": 10.0, "extra": {"orca_settings": SECRET}}
+    return {
+        "id": id_,
+        "filament": filament,
+        "remaining_weight": grams,
+        "initial_weight": 1000.0,
+        "comment": SECRET,
+    } | more
+
+
+SPOOLMAN = [
+    spool(1, "SUNLU", "Black", "PETG", "000000", 84.4),
+    spool(2, "Geeetech", "Marble", "PLA", "B0B0B0", 686.0, location="Shelf"),
+    spool(7, "ELEGOO", "Pro Silver", "PLA", "666666CC", 1000.0),  # RGBA
+    spool(19, "Kingroon", "Black", "PLA", "000000", 254.3),
+    spool(18, "Kingroon", "Black", "PLA", "000000", 239.0),
+]
+
+
+class SpoolsPageTest(unittest.TestCase):
+    def test_spools_are_served_by_material_and_filament_with_what_the_page_shows(self):
+        got = a.spools_page(SPOOLMAN)
+        self.assertNotIn(SECRET, json.dumps(got))
+        self.assertEqual(got["state"], "ok")
+        self.assertEqual(
+            got["spools"],
+            [
+                {
+                    "material": "PETG",
+                    "vendor": "SUNLU",
+                    "name": "Black",
+                    "color": "#000000",
+                    "grams": 84,
+                    "initial": 1000,
+                },
+                {
+                    "material": "PLA",
+                    "vendor": "ELEGOO",
+                    "name": "Pro Silver",
+                    "color": "#666666",
+                    "grams": 1000,
+                    "initial": 1000,
+                },
+                {
+                    "material": "PLA",
+                    "vendor": "Geeetech",
+                    "name": "Marble",
+                    "color": "#B0B0B0",
+                    "grams": 686,
+                    "initial": 1000,
+                },
+                {
+                    "material": "PLA",
+                    "vendor": "Kingroon",
+                    "name": "Black",
+                    "color": "#000000",
+                    "grams": 239,
+                    "initial": 1000,
+                },
+                {
+                    "material": "PLA",
+                    "vendor": "Kingroon",
+                    "name": "Black",
+                    "color": "#000000",
+                    "grams": 254,
+                    "initial": 1000,
+                },
+            ],
+        )
+
+    def test_a_spool_of_several_colours_shows_the_first_and_bad_values_are_dropped(self):
+        multi = spool(3, "X", "Rainbow", "PLA", None, None, initial_weight=None)
+        multi["filament"]["multi_color_hexes"] = "FF0000,00FF00"
+        bad = spool(4, None, None, None, "red", "lots", initial_weight=-5)
+        bad["filament"]["vendor"] = None
+        archived = spool(5, "X", "Old", "PLA", "FFFFFF", 10.0, archived=True)
+        got = a.spools_page([multi, bad, archived, "not a spool"])["spools"]
+        self.assertEqual(got[0], {"material": "", "vendor": "", "name": "", "initial": 0})
+        self.assertEqual(
+            got[1], {"material": "PLA", "vendor": "X", "name": "Rainbow", "color": "#FF0000", "initial": 1000}
+        )
+        self.assertEqual(len(got), 2)  # neither the archived spool nor the broken entry
+
+    def test_an_unreachable_spoolman_is_offline_and_the_page_follows_the_static_ones(self):
+        def broken():
+            raise OSError("no route")
+
+        feed = {}
+        static = [{"title": "Lab", "items": []}]
+        self.assertIsInstance(a.spools_refresh(feed, static, broken), OSError)
+        pages = json.loads(feed["body"])["pages"]
+        self.assertEqual([p["title"] for p in pages], ["Lab", "Agents", "Spools"])
+        self.assertEqual(pages[2], {"title": "Spools", "spoolman": {"state": "offline"}})
+        self.assertIsNone(a.spools_refresh(feed, static, lambda: SPOOLMAN))
+        self.assertEqual(len(json.loads(feed["body"])["pages"][2]["spoolman"]["spools"]), 5)
+
+    def test_spoolman_is_read_over_http(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = json.dumps(SPOOLMAN if self.path == "/api/v1/spool" else {"detail": "no"}).encode()
+                self.send_response(200 if self.path == "/api/v1/spool" else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(len(a.spoolman(f"http://127.0.0.1:{srv.server_address[1]}/")()), 5)
+            with self.assertRaises(OSError):
+                a.spoolman(f"http://127.0.0.1:{srv.server_address[1]}/elsewhere")()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        with self.assertRaises(ValueError):
+            a.spoolman("ftp://spoolman")
+
+
 if __name__ == "__main__":
     unittest.main()

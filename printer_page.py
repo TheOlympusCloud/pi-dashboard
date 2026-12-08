@@ -1,10 +1,12 @@
-"""The Printer page: the printer's camera as a 1-bit halftone, the print, the temperatures and the filament lanes.
+"""The Printer page (the printer's camera as a 1-bit halftone, the print, the temperatures and the filament lanes)
+and the Spools page (the spools Spoolman holds).
 
-The aggregator reads the printer and its camera (README: Printer page). This module checks what it serves and
-draws it in the Agents scene's ink and paper, with gold for what matters most: the state, the progress, heaters
-that are on and the loaded lane. Each spool shows its filament's real colour; dark ones get a halftone dot so a
-black spool still reads as full. Each part of the page is repainted only when what it shows changed, the camera
-only on the lines that changed, and a draw flushes one band. Standard library only; it runs on the Pi.
+The aggregator reads the printer, its camera and Spoolman (README: Printer page, Spools page). This module checks
+what it serves and draws it in the Agents scene's ink and paper, with gold for what matters most: the state, the
+progress, heaters that are on, the loaded lane, what is left on each spool. Each spool shows its filament's real
+colour; dark ones get a halftone dot so a black spool still reads as full. Each part of the Printer page is
+repainted only when what it shows changed, the camera only on the lines that changed, and a draw flushes one band.
+Standard library only; it runs on the Pi.
 """
 
 import collections
@@ -12,10 +14,10 @@ import math
 import re
 import textwrap
 
-from agents_scene import took
+from agents_scene import GOLD, took
 
 W, H = 480, 320
-INK, PAPER, GOLD = (222, 214, 204), (0, 0, 0), (226, 172, 58)  # ink and paper as in assets/agents
+INK, PAPER = (222, 214, 204), (0, 0, 0)  # as in assets/agents
 CAMERA = (0, 0, 320, 180)  # x, y, w, h: the aggregator's frames are this size
 CAMERA_STALE = 3.0  # seconds after which a frame no longer looks live
 INFO_X, BADGE_Y, BAR_Y, BAR_W, BAR_H = 328, 6, 100, 144, 6  # the print, right of the camera
@@ -34,6 +36,10 @@ Printer = collections.namedtuple(
 )
 Temp = collections.namedtuple("Temp", "name now target")  # degrees C; target None for a sensor
 Lane = collections.namedtuple("Lane", "material color grams name status loaded")  # color: (r, g, b) or None
+Spools = collections.namedtuple("Spools", "state spools")
+Spool = collections.namedtuple("Spool", "material vendor name color grams initial")
+GRID_Y, CARD_W, CARD_H, COLS, CARDS, CARD_BAR = 24, 120, 49, 4, 24, 76  # the Spools page: 4 x 6 cards
+MAX_SPOOLS = 100
 
 
 def _number(v):
@@ -83,6 +89,21 @@ def parse(raw):
     )
 
 
+def parse_spools(raw):
+    """The feed's spoolman object -> Spools; like parse, unknown values are None and a broken shape raises."""
+    return Spools(
+        str(raw.get("state", ""))[:16],
+        tuple(
+            Spool(
+                *(str(sp.get(k, ""))[:n] for k, n in (("material", 16), ("vendor", 24), ("name", 40))),
+                _color(sp.get("color")),
+                *(_whole(sp.get(k), MAX_COUNT) for k in ("grams", "initial")),
+            )
+            for sp in list(raw.get("spools") or ())[:MAX_SPOOLS]
+        ),
+    )
+
+
 def camera_rows(pgm):
     """A camera frame (binary PGM of the camera's size, 0 paper, anything else ink) -> its lines as bytes; raises
     on anything else."""
@@ -95,6 +116,20 @@ def camera_rows(pgm):
 
 def spool_centre(i):
     return i * LANE_W + 8 + SPOOL_R, LANES_Y + 10 + SPOOL_R
+
+
+def _card(i):
+    return i % COLS * CARD_W, GRID_Y + i // COLS * CARD_H
+
+
+def card_spool(i):
+    x, y = _card(i)
+    return x + 3 + SPOOL_R, y + 24
+
+
+def card_bar(i):
+    x, y = _card(i)
+    return x + 38, y + 45
 
 
 def _rgb565(r, g, b):
@@ -114,16 +149,63 @@ def _info_key(p):
     return p.state, p.file, pct, tuple(rows), p.message
 
 
-class PrinterPage:
-    """draw(printer, frame, now) repaints what changed and returns the flushed band; frame is the camera's
-    (lines, monotonic time it arrived) or None. reset() makes the next draw paint everything."""
+class _Page:
+    """What the Printer and Spools pages share: the screen, the fonts, the colours and the drawing."""
 
     def __init__(self, screen, big, small, tiny):
         self.s, self.big, self.small, self.tiny = screen, big, small, tiny
         self.ink, self.paper, self.gold = (_rgb565(*c) for c in (INK, PAPER, GOLD))
+        self.reset()
+
+    def reset(self):
+        self.drawn = {}  # part -> what it shows
+
+    def _badge(self, x, y, label, font, color):
+        self.s.fill(x, y, (len(label) + 1) * font.w, font.h + 2, color)
+        self.s.text(x + font.w // 2, y + 1, label, font, self.paper, color)
+
+    def _box(self, x, y, w, h, color, t):
+        s = self.s
+        s.fill(x, y, w, t, color)
+        s.fill(x, y + h - t, w, t, color)
+        s.fill(x, y, t, h, color)
+        s.fill(x + w - t, y, t, h, color)
+
+    def _dots(self, x, y, w, h):
+        """An ink dot on every other pixel of every other line from (x, y): a light halftone grey."""
+        line = (self.ink + self.paper) * (w // 2 + 1)
+        for r in range(y, y + h, 2):
+            o = (r * W + x) * 2
+            self.s.buf[o : o + 2 * w] = line[: 2 * w]
+
+    def _disc(self, cx, cy, r, color, dotted=False):
+        """A filled circle; dotted puts ink dots on every other line, so a dark colour still shows on paper."""
+        for dy in range(-r, r + 1):
+            half = int(math.sqrt(r * r - dy * dy) + 0.5)
+            if dotted and dy % 2:
+                o = ((cy + dy) * W + cx - half) * 2
+                self.s.buf[o : o + 4 * half + 2] = ((color + self.ink) * (half + 1))[: 4 * half + 2]
+            else:
+                self.s.fill(cx - half, cy + dy, 2 * half + 1, 1, color)
+
+    def _spool(self, cx, cy, color, full):
+        """A spool seen from the side: an ink rim, the filament in its colour when full (dotted when the colour is
+        dark or unknown), the hub."""
+        self._disc(cx, cy, SPOOL_R, self.ink)
+        fill = _rgb565(*color) if full and color else self.paper
+        self._disc(cx, cy, SPOOL_R - 2, fill, bool(full) and (not color or max(color) < 64))
+        self._disc(cx, cy, 5, self.ink)
+        self._disc(cx, cy, 3, self.paper)
+
+
+class PrinterPage(_Page):
+    """draw(printer, frame, now) repaints what changed and returns the flushed band; frame is the camera's
+    (lines, monotonic time it arrived) or None. reset() makes the next draw paint everything."""
+
+    def __init__(self, screen, big, small, tiny):
+        super().__init__(screen, big, small, tiny)
         # camera pixel (0 paper, else ink) -> the low and the high byte of its RGB565 colour
         self.lo, self.hi = (bytes([self.paper[k]] + [self.ink[k]] * 255) for k in (0, 1))
-        self.reset()
 
     def reset(self):
         self.drawn, self.shown = {}, None  # part -> what it shows; the camera lines on screen
@@ -185,9 +267,7 @@ class PrinterPage:
         s, x, f, ink, paper = self.s, INFO_X, self.small, self.ink, self.paper
         s.fill(CAMERA[2], 0, W - CAMERA[2], CAMERA[3], paper)
         label = LABELS.get(state, state.upper() or "?")
-        color = self.gold if state in GOLDEN else ink
-        s.fill(x, BADGE_Y, len(label) * f.w + 8, f.h + 2, color)
-        s.text(x + 4, BADGE_Y + 1, label, f, paper, color)
+        self._badge(x, BADGE_Y, label, f, self.gold if state in GOLDEN else ink)
         lines = textwrap.wrap(file, BAR_W // f.w, max_lines=2, placeholder="~") if file else [NO_JOB.get(state, "")]
         if state == "offline":
             lines.append("the printer")
@@ -227,11 +307,7 @@ class PrinterPage:
                 for y in range(LANES_Y + 4, H - 4, 2):
                     s.fill(x0, y, 1, 1, ink)
             cx, cy = spool_centre(i)
-            self._disc(cx, cy, SPOOL_R, ink)
-            full = lane.material and lane.color
-            self._disc(cx, cy, SPOOL_R - 2, _rgb565(*lane.color) if full else paper, full and max(lane.color) < 64)
-            self._disc(cx, cy, 5, ink)
-            self._disc(cx, cy, 3, paper)
+            self._spool(cx, cy, lane.color, lane.material)
             tx = cx + SPOOL_R + 6
             material = lane.material or "empty"
             f = self.big if len(material) * self.big.w <= x0 + LANE_W - 4 - tx else self.small
@@ -241,33 +317,41 @@ class PrinterPage:
             s.text(x0 + 8, LANES_Y + 68, lane.name[: (LANE_W - 12) // t.w], t, ink, paper)
             if lane.loaded:
                 self._box(x0 + 2, LANES_Y + 2, LANE_W - 4, H - LANES_Y - 4, self.gold, 2)
-                s.fill(x0 + 8, LANES_Y + 82, 6 * t.w + 6, t.h + 2, self.gold)
-                s.text(x0 + 11, LANES_Y + 83, "LOADED", t, paper, self.gold)
+                self._badge(x0 + 8, LANES_Y + 82, "LOADED", t, self.gold)
             else:
                 s.text(x0 + 8, LANES_Y + 83, lane.status.lower()[: (LANE_W - 12) // t.w], t, ink, paper)
 
-    # --- drawing -----------------------------------------------------------------------------------------------
 
-    def _box(self, x, y, w, h, color, t):
-        s = self.s
-        s.fill(x, y, w, t, color)
-        s.fill(x, y + h - t, w, t, color)
-        s.fill(x, y, t, h, color)
-        s.fill(x + w - t, y, t, h, color)
+class SpoolsPage(_Page):
+    """draw(spools, now) paints the page when what it shows changed and returns the flushed band."""
 
-    def _dots(self, x, y, w, h):
-        """An ink dot on every other pixel of every other line from (x, y): a light halftone grey."""
-        line = (self.ink + self.paper) * (w // 2 + 1)
-        for r in range(y, y + h, 2):
-            o = (r * W + x) * 2
-            self.s.buf[o : o + 2 * w] = line[: 2 * w]
-
-    def _disc(self, cx, cy, r, color, dotted=False):
-        """A filled circle; dotted puts ink dots on every other line, so a dark colour still shows on paper."""
-        for dy in range(-r, r + 1):
-            half = int(math.sqrt(r * r - dy * dy) + 0.5)
-            if dotted and dy % 2:
-                o = ((cy + dy) * W + cx - half) * 2
-                self.s.buf[o : o + 4 * half + 2] = ((color + self.ink) * (half + 1))[: 4 * half + 2]
-            else:
-                self.s.fill(cx - half, cy + dy, 2 * half + 1, 1, color)
+    def draw(self, sp, now):
+        if self.drawn.get("page") == sp:
+            return []
+        self.drawn["page"] = sp
+        s, ink, paper, f, t = self.s, self.ink, self.paper, self.small, self.tiny
+        s.fill(0, 0, W, H, paper)
+        ok = sp.state == "ok"
+        self._badge(8, 4, "SPOOLS", f, self.gold if ok else ink)
+        kg = sum(one.grams or 0 for one in sp.spools) / 1000
+        s.text(72, 5, f"{len(sp.spools)} spools, {kg:.1f} kg left" if ok else "no answer from Spoolman", f, ink, paper)
+        self._dots(0, GRID_Y - 2, W, 1)
+        for x in range(CARD_W, W, CARD_W):
+            for y in range(GRID_Y + 2, H - 2, 2):
+                s.fill(x, y, 1, 1, ink)
+        more = len(sp.spools) - CARDS + 1 if len(sp.spools) > CARDS else 0
+        for i, one in enumerate(sp.spools[: CARDS - 1 if more else CARDS]):
+            x, y = _card(i)
+            self._spool(*card_spool(i), one.color, one.grams != 0)
+            s.text(x + 38, y + 3, "?" if one.grams is None else f"{one.grams} g", f, ink, paper)
+            s.text(x + 38, y + 20, f"{one.material} {one.vendor}"[:13], t, ink, paper)
+            s.text(x + 38, y + 32, one.name[:13], t, ink, paper)
+            bx, by = card_bar(i)
+            self._dots(bx, by, CARD_BAR, 2)
+            if one.grams and one.initial:
+                s.fill(bx, by, CARD_BAR * min(one.grams, one.initial) // one.initial, 2, self.gold)
+        if more:
+            x, y = _card(CARDS - 1)
+            s.text(x + 38, y + 16, f"+{more} more", f, ink, paper)
+        s.flush(0, H)
+        return [(0, H)]
