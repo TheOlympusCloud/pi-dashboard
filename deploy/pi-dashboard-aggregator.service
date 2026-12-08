@@ -9,6 +9,8 @@ ExecStart=%h/pi-dashboard/venv/bin/python -I aggregator.py
 EnvironmentFile=%h/pi-dashboard/aggregator.env
 # MULTICA_TOKEN lives only in this file (mode 600), never in the repo or the unit
 EnvironmentFile=%h/.config/pi-dashboard/multica.env
+# PROXMENUX_TOKEN, likewise; optional: without it the Lab page says it waits for one
+EnvironmentFile=-%h/.config/pi-dashboard/proxmenux.env
 Restart=always
 RestartSec=10
 

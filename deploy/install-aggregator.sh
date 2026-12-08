@@ -26,12 +26,12 @@ on_pi=0
 # so does a host that runs the dashboard, also when it is given alone (an update)
 [ -z "$pi" ] && ssh "$host" '[ -e ~/pi-dashboard/dashboard.env ]' && on_pi=1
 tar -cf - aggregator.py mock/dashboard.json deploy/aggregator.env deploy/pi-dashboard-aggregator.service \
-  deploy/multica-token.sh | ssh "$host" '
+  deploy/multica-token.sh deploy/proxmenux-token.sh | ssh "$host" '
   set -eu
   mkdir -p ~/pi-dashboard ~/.config/systemd/user
   tar -C ~/pi-dashboard -xf -
   mv ~/pi-dashboard/deploy/pi-dashboard-aggregator.service ~/.config/systemd/user/
-  mv ~/pi-dashboard/deploy/multica-token.sh ~/pi-dashboard/
+  mv ~/pi-dashboard/deploy/multica-token.sh ~/pi-dashboard/deploy/proxmenux-token.sh ~/pi-dashboard/
   [ -e ~/pi-dashboard/aggregator.env ] || mv ~/pi-dashboard/deploy/aggregator.env ~/pi-dashboard/
   rm -rf ~/pi-dashboard/deploy'
 # Settings, on the host; "-" stands for "not given" (ssh would drop an empty argument)

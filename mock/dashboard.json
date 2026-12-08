@@ -2,13 +2,7 @@
   "pages": [
     {
       "title": "Lab",
-      "items": [
-        {"name": "nas", "value": "up 3d", "state": "ok"},
-        {"name": "proxmox", "value": "cpu 12%", "state": "ok"},
-        {"name": "jellyfin", "value": "2 streams", "state": "busy"},
-        {"name": "backup", "value": "late 26h", "state": "warn"},
-        {"name": "gitea", "value": "down", "state": "err"}
-      ]
+      "proxmox": {"state": "ok", "host": "pve", "version": "9.0.6", "cpu": 7.4, "mem": 41.3, "mem_used": 25.9, "mem_total": 62.7, "load": [0.82, 0.74, 0.69], "temp": 46, "uptime": 1047845, "updates": 3, "health": "WARNING", "summary": "Storage: nas-backup unavailable", "net": [{"name": "vmbr0", "uplink": "enp3s0", "up": true, "guests": [{"id": 100, "name": "adguard", "type": "ct", "rx": 2000, "tx": 1000}, {"id": 101, "name": "homeassistant", "type": "vm", "rx": 2000, "tx": 1000}], "speed": 1000, "rx": 2000, "tx": 1000}], "guests": [{"id": 100, "name": "adguard", "type": "ct", "status": "running", "cpu": 1.2, "mem": 98566144, "maxmem": 536870912, "rx": 2000, "tx": 1000}, {"id": 101, "name": "homeassistant", "type": "vm", "status": "running", "cpu": 4.3, "mem": 2952790016, "maxmem": 4294967296, "rx": 2000, "tx": 1000}, {"id": 105, "name": "win11", "type": "vm", "status": "stopped", "cpu": 0, "mem": 0, "maxmem": 8589934592}], "disks": [{"name": "nvme0n1", "model": "Samsung SSD 980 PRO 1TB", "health": "healthy", "smart": "passed", "temp": 41, "wear": 3, "hours": 15123}], "pools": [{"name": "rpool", "health": "ONLINE", "cap": 22, "frag": 4}], "storages": [{"name": "local", "type": "dir", "status": "active", "pct": 22.8, "total": 93.9}, {"name": "local-zfs", "type": "zfspool", "status": "active", "pct": 22.9, "total": 830.1}, {"name": "nas-backup", "type": "nfs", "status": "error", "pct": 0.0, "total": 0}], "temps": [{"name": "CPU Package", "now": 46, "high": 80, "crit": 100}, {"name": "NVMe SSD", "now": 42, "high": 82, "crit": 85}], "fans": [{"name": "CPU Fan", "rpm": 812}], "ups": {"name": "ups", "status": "OL", "charge": 100, "runtime": 2520, "load": 12}, "checks": [{"name": "services", "status": "OK"}, {"name": "storage", "status": "WARNING", "reason": "nas-backup unavailable"}, {"name": "disks", "status": "OK"}, {"name": "vms", "status": "OK"}, {"name": "network", "status": "OK"}, {"name": "cpu", "status": "OK"}, {"name": "memory", "status": "OK"}, {"name": "logs", "status": "OK"}, {"name": "updates", "status": "INFO", "reason": "3 updates pending"}, {"name": "security", "status": "OK"}], "alerts": [{"severity": "WARNING", "reason": "Storage nas-backup (nfs) is not available", "since": "12-07 22:01"}], "tasks": [{"type": "qmstart", "vmid": "105", "status": "start failed: QEMU exited with code 1", "end": "12-07 18:22"}], "notes": [{"severity": "WARNING", "title": "pve: Storage warning", "sent": "12-07 22:06"}]}
     },
     {
       "title": "Agents",

@@ -181,7 +181,7 @@ def _info_key(p):
     return p.state, p.file, pct, tuple(rows), p.message
 
 
-class _Page:
+class Page:
     """What the Printer and Spools pages share: the screen, the fonts, the colours and the drawing."""
 
     def __init__(self, screen, big, small, tiny):
@@ -230,7 +230,7 @@ class _Page:
         self._disc(cx, cy, 3, self.paper)
 
 
-class PrinterPage(_Page):
+class PrinterPage(Page):
     """draw(printer, frame, now) repaints what changed and returns the flushed band; frame is the camera's
     (lines, monotonic time it arrived) or None. reset() makes the next draw paint everything."""
 
@@ -354,7 +354,7 @@ class PrinterPage(_Page):
                 s.text(x0 + 8, LANES_Y + 83, lane.status.lower()[: (LANE_W - 12) // t.w], t, ink, paper)
 
 
-class SpoolsPage(_Page):
+class SpoolsPage(Page):
     """draw(spools, now) paints the page when what it shows changed and returns the flushed band. The spools come
     CARDS a screen: scroll(spools, step) moves step screens down (up when negative), within the first and the last.
     tap(spools, x, y, now) on a spool's card opens its details over the right half for POPUP_S seconds; on the

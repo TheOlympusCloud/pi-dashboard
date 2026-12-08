@@ -70,6 +70,21 @@ CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]  # the Agents art's 4x4 ordered dither
 MAX_SPOOLS = 100
+# ProxMenux Monitor reads: path -> seconds between reads (0: every poll). The cheap ones every poll; /api/storage runs
+# smartctl, so every 5 min. Never /api/health/full without cached=1, /health/details or /health/status: full audits.
+LAB_READS = {
+    "/api/system": 0,
+    "/api/network": 0,
+    "/api/vms": 0,
+    "/api/hardware/live": 0,
+    "/api/health/full?cached=1": 0,
+    "/api/proxmox-storage": 60,
+    "/api/events?limit=30": 60,
+    "/api/notifications/history?limit=10": 60,
+    "/api/storage": 300,
+}
+LAB_NEEDED = ("/api/system", "/api/network", "/api/vms")  # without these there is no page; the rest may fail
+HEALTH_CATEGORIES = ("services", "storage", "disks", "vms", "network", "cpu", "memory", "logs", "updates", "security")
 
 
 class MulticaHTTP:
@@ -226,7 +241,7 @@ def publish(feed, static):
     """Rebuilds feed["body"] from the latest live pages."""
     with PUBLISH:
         live = [feed.get("served", {"title": "Agents", "agents": []})]
-        live += [feed[k] for k in ("printer", "spools") if k in feed]
+        live += [feed[k] for k in ("printer", "spools", "lab") if k in feed]
         feed["body"] = json.dumps(document(static, *live)).encode()
 
 
@@ -255,17 +270,19 @@ def refresh(feed, static, run):
     return error
 
 
-def http_get(url, timeout=5, limit=MAX_BODY):
+def http_get(url, timeout=5, limit=MAX_BODY, headers=None):
     """The body of a GET on url; raises unless the reply is a 200 of at most limit bytes."""
     parts = urllib.parse.urlsplit(url)
     kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     conn = kind(parts.hostname, parts.port, timeout=timeout)
     try:
-        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
+        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers=headers or {})
         reply = conn.getresponse()
         body = reply.read(limit + 1)
     finally:
         conn.close()
+    if reply.status in (401, 403):
+        raise PermissionError(f"GET {parts.path}: HTTP {reply.status}")
     if reply.status != 200 or len(body) > limit:
         raise OSError(f"GET {parts.path}: HTTP {reply.status}" + (" (too large)" if len(body) > limit else ""))
     return body
@@ -386,6 +403,261 @@ def printer_refresh(feed, static, get, url, camera):
             camera.url = None
     if page:
         feed["printer"] = {"title": "Printer", "printer": page}
+    publish(feed, static)
+    return error
+
+
+def proxmenux(url, token):
+    """get(path) -> the parsed JSON of a GET on ProxMenux Monitor at url, with token as a Bearer. Only ever GETs; a
+    refused token raises PermissionError."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        raise ValueError("AGG_PROXMENUX_URL must be http(s)://host[:port]")
+    if not token or any(c in token for c in "\r\n"):  # http.client would echo the header
+        raise ValueError("PROXMENUX_TOKEN must be one line")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = []  # one kept-alive connection: a poll of several reads costs one TLS handshake at most (dear on the B+)
+
+    def get(path):
+        for attempt in (1, 2):  # a kept-alive connection the server has closed gets one more try
+            if not conn:
+                conn.append(kind(parts.hostname, parts.port, timeout=10))
+            try:
+                conn[0].request("GET", parts.path.rstrip("/") + path, headers=headers)
+                reply = conn[0].getresponse()
+                body = reply.read(MAX_BODY + 1)
+                break
+            except (http.client.HTTPException, OSError):
+                conn.pop().close()
+                if attempt == 2:
+                    raise
+        if reply.status in (401, 403):
+            raise PermissionError(f"GET {path}: HTTP {reply.status}")
+        if reply.status != 200 or len(body) > MAX_BODY:
+            raise OSError(f"GET {path}: HTTP {reply.status}")
+        return json.loads(body)
+
+    return get
+
+
+def _rates(cache, now, nics):
+    """Interface name -> (rx, tx) in B/s from its byte counters since the last poll; absent on the first poll and
+    when a counter went back (its guest restarted). ProxMenux's own rates stick at the last non-zero value."""
+    last, cache["counters"], out = cache.get("counters", {}), {}, {}
+    for nic in nics:
+        name, rx, tx = str(nic.get("name")), _number(nic.get("bytes_recv")), _number(nic.get("bytes_sent"))
+        if rx is None or tx is None:
+            continue
+        cache["counters"][name] = (now, rx, tx)
+        then = last.get(name)
+        if then and now > then[0] and rx >= then[1] and tx >= then[2]:
+            out[name] = (round((rx - then[1]) / (now - then[0])), round((tx - then[2]) / (now - then[0])))
+    return out
+
+
+def _dicts(v, limit):
+    return [x for x in v if isinstance(x, dict)][:limit] if isinstance(v, list) else []
+
+
+def _when(stamp):
+    """ProxMenux's local "2026-12-07T22:01:12" -> "12-07 22:01"."""
+    return str(stamp or "")[5:16].replace("T", " ")
+
+
+def _put(out, key, v, digits=None):
+    """Sets out[key] to v rounded when v is a number."""
+    if (v := _number(v)) is not None:
+        out[key] = round(v, digits)
+
+
+def lab_page(get, cache, now):
+    """The Lab page's object from ProxMenux Monitor (README: Lab page), read with get(path); builds every field by
+    hand, so nothing else leaks (addresses, serials, users, task ids stay here). Reads are spaced as LAB_READS says;
+    an extra read that fails keeps its last reply, one the page needs raises."""
+    data = {}
+    for path, period in LAB_READS.items():
+        hit = cache.get(path)
+        if hit is None or now - hit[0] >= period:
+            try:
+                hit = cache[path] = (now, get(path))
+            except PermissionError:
+                raise
+            except Exception:
+                if path in LAB_NEEDED:
+                    raise
+        data[path] = hit[1] if hit else None
+
+    def obj(path):
+        return data[path] if isinstance(data[path], dict) else {}
+
+    system, net = obj("/api/system"), obj("/api/network")
+    out = {
+        "state": "ok",
+        "host": _text(system.get("hostname"), 32),
+        "version": _text(system.get("proxmox_version"), 16),
+    }
+    for key, field, digits in (("cpu", "cpu_usage", 1), ("mem", "memory_usage", 1), ("mem_used", "memory_used", 1)):
+        _put(out, key, system.get(field), digits)
+    _put(out, "mem_total", system.get("memory_total"), 1)
+    out["load"] = [round(v, 2) for v in system.get("load_average") or [] if _number(v) is not None][:3]
+    if _number(system.get("temperature")):
+        out["temp"] = round(system["temperature"])
+    if up := re.match(r"(?:(\d+) days?, )?(\d+):(\d+):(\d+)", str(system.get("uptime") or "")):
+        d, h, m, s = (int(x or 0) for x in up.groups())
+        out["uptime"] = ((d * 24 + h) * 60 + m) * 60 + s
+    _put(out, "updates", system.get("available_updates"))
+    health = obj("/api/health/full?cached=1").get("health") or {}
+    if health.get("overall"):
+        out["health"], out["summary"] = _text(health["overall"], 10), _text(health.get("summary"), 120)
+    # the network tree: bridge (and its uplink) -> guests, with their rates
+    kinds = ("physical_interfaces", "bridge_interfaces", "bond_interfaces", "vm_lxc_interfaces")
+    rates = _rates(cache, now, [n for k in kinds for n in _dicts(net.get(k), 64)])
+    speed = {str(n.get("name")): n.get("speed") for n in _dicts(net.get("physical_interfaces"), 16)}
+    out["net"], by_name, per_guest = [], {}, {}
+    for b in _dicts(net.get("bridge_interfaces"), 16):
+        name, uplink = _text(b.get("name"), 16), _text(b.get("bridge_physical_interface"), 16)
+        node = {"name": name, "uplink": uplink, "up": b.get("status") == "up", "guests": []}
+        _put(node, "speed", speed.get(uplink))
+        if r := rates.get(uplink) or rates.get(name):  # a bridge's own counters miss what its guests forward
+            node["rx"], node["tx"] = r
+        out["net"].append(by_name.setdefault(name, node))
+    for g in _dicts(net.get("vm_lxc_interfaces"), 64):
+        bridge = by_name.get(str(g.get("bridge_owner"))) or (out["net"][0] if out["net"] else None)
+        if bridge is None or _number(g.get("vmid")) is None:
+            continue
+        vmid = int(g["vmid"])
+        node = next((x for x in bridge["guests"] if x["id"] == vmid), None)
+        if node is None:
+            node = {
+                "id": vmid,
+                "name": _text(g.get("vm_name"), 24),
+                "type": "ct" if g.get("vm_type") == "lxc" else "vm",
+            }
+            bridge["guests"].append(node)
+        if (r := rates.get(str(g.get("name")))) is not None:  # a guest with several NICs: their sum
+            node["rx"], node["tx"] = node.get("rx", 0) + r[0], node.get("tx", 0) + r[1]
+            total = per_guest.setdefault(vmid, [0, 0])
+            total[0], total[1] = total[0] + r[0], total[1] + r[1]
+    for bridge in out["net"]:
+        bridge["guests"].sort(key=lambda x: x["id"])
+    out["guests"] = []
+    for v in _dicts(data["/api/vms"], 64):
+        if _number(v.get("vmid")) is None:
+            continue
+        one = {"id": int(v["vmid"]), "name": _text(v.get("name"), 24), "type": "ct" if v.get("type") == "lxc" else "vm"}
+        one["status"] = _text(v.get("status"), 12)
+        if (cpu := _number(v.get("cpu"))) is not None:
+            one["cpu"] = round(cpu * 100, 1)  # ProxMenux: a fraction of the guest's vCPUs
+        _put(one, "mem", v.get("mem"))
+        _put(one, "maxmem", v.get("maxmem"))
+        if one["id"] in per_guest:
+            one["rx"], one["tx"] = per_guest[one["id"]]
+        out["guests"].append(one)
+    out["guests"].sort(key=lambda x: x["id"])
+    # storage and sensors
+    storage = obj("/api/storage")
+    out["disks"] = []
+    for dsk in _dicts(storage.get("disks"), 24):
+        one = {
+            k: _text(dsk.get(f), n)
+            for k, f, n in (
+                ("name", "name", 16),
+                ("model", "model", 32),
+                ("health", "health", 10),
+                ("smart", "smart_status", 10),
+            )
+        }
+        if _number(dsk.get("temperature")):
+            one["temp"] = round(dsk["temperature"])
+        wear = _number(dsk.get("percentage_used"))
+        if wear is None and _number(dsk.get("ssd_life_left")) is not None:
+            wear = 100 - dsk["ssd_life_left"]
+        _put(one, "wear", wear)
+        _put(one, "hours", dsk.get("power_on_hours"))
+        out["disks"].append(one)
+    out["pools"] = []
+    for pool in _dicts(storage.get("zfs_pools"), 8):
+        one = {"name": _text(pool.get("name"), 16), "health": _text(pool.get("health"), 10)}
+        _put(one, "cap", pool.get("capacity"))
+        _put(one, "frag", pool.get("fragmentation"))
+        out["pools"].append(one)
+    out["storages"] = []
+    for st in _dicts(obj("/api/proxmox-storage").get("storage"), 16):
+        one = {k: _text(st.get(k), 16) for k in ("name", "type", "status")}
+        _put(one, "pct", st.get("percent"), 1)
+        _put(one, "total", st.get("total"), 1)
+        out["storages"].append(one)
+    hw = obj("/api/hardware/live")
+    out["temps"] = []
+    for t in _dicts(hw.get("temperatures"), 16):
+        one = {"name": _text(t.get("name"), 20)}
+        _put(one, "now", t.get("current", t.get("value")))
+        for key, field in (("high", "high"), ("crit", "critical")):
+            if _number(t.get(field)):  # 0: not reported
+                one[key] = round(t[field])
+        out["temps"].append(one)
+    out["fans"] = []
+    for fan in _dicts(hw.get("fans"), 8):
+        one = {"name": _text(fan.get("name"), 20)}
+        _put(one, "rpm", fan.get("speed"))
+        out["fans"].append(one)
+    if ups := _dicts(hw.get("ups"), 1):
+        out["ups"] = {"name": _text(ups[0].get("name"), 20), "status": _text(ups[0].get("status"), 16)}
+        for key, field in (
+            ("charge", "battery_charge_raw"),
+            ("runtime", "time_left_seconds"),
+            ("load", "load_percent_raw"),
+        ):
+            _put(out["ups"], key, ups[0].get(field))
+    # alerts
+    details = health.get("details") if isinstance(health.get("details"), dict) else {}
+    out["checks"] = []
+    for cat in HEALTH_CATEGORIES:
+        if isinstance(details.get(cat), dict):
+            one = {"name": cat, "status": _text(details[cat].get("status"), 10)}
+            if details[cat].get("reason"):
+                one["reason"] = _text(details[cat]["reason"], 80)
+            out["checks"].append(one)
+    errors = _dicts(obj("/api/health/full?cached=1").get("active_errors"), 20)
+    out["alerts"] = [
+        {
+            "severity": _text(e.get("severity"), 10),
+            "reason": _text(e.get("reason"), 120),
+            "since": _when(e.get("first_seen")),
+        }
+        for e in errors
+    ]
+    out["tasks"] = [
+        {
+            "type": _text(e.get("type"), 16),
+            "vmid": _text(e.get("vmid"), 8),
+            "status": _text(e.get("status"), 80),
+            "end": _when(e.get("endtime")),
+        }
+        for e in _dicts(obj("/api/events?limit=30").get("events"), 30)
+        if e.get("status") != "OK" and e.get("endtime") != "Running"  # ProxMenux labels failed tasks "info"
+    ][:10]
+    out["notes"] = [
+        {"severity": _text(n.get("severity"), 10), "title": _text(n.get("title"), 80), "sent": _when(n.get("sent_at"))}
+        for n in _dicts(obj("/api/notifications/history?limit=10").get("history"), 10)
+    ]
+    return out
+
+
+def lab_refresh(feed, static, get):
+    """One ProxMenux poll: rebuilds the Lab page and returns the error, if any. Without a token (get is None) the
+    page says so; a refused token and an unreachable monitor each have their own state, and nothing else."""
+    try:
+        page = (
+            {"state": "no token"} if get is None else lab_page(get, feed.setdefault("lab_cache", {}), time.monotonic())
+        )
+        error = None
+    except PermissionError as e:
+        page, error = {"state": "denied"}, e
+    except Exception as e:  # noqa: BLE001 - any other failure means the monitor is out of reach
+        page, error = {"state": "offline"}, e
+    feed["lab"] = {"title": "Lab", "proxmox": page}
     publish(feed, static)
     return error
 
@@ -581,6 +853,14 @@ def main():
         else:
             print("camera: off, Pillow is not installed", flush=True)
         feed["printer"] = {"title": "Printer", "printer": {"state": "offline"}}
+    lab, lab_get = os.environ.get("AGG_PROXMENUX_URL"), None
+    if lab:
+        feed["lab"] = {"title": "Lab", "proxmox": {"state": "offline"}}
+        if os.environ.get("PROXMENUX_TOKEN"):
+            try:
+                lab_get = proxmenux(lab, os.environ["PROXMENUX_TOKEN"])
+            except ValueError as e:  # the page then asks for a token again, rather than the aggregator stopping
+                print(f"proxmenux: {e}", flush=True)
     spools = os.environ.get("AGG_SPOOLMAN_URL")
     if spools:
         feed["spools"] = {"title": "Spools", "spoolman": {"state": "offline"}}
@@ -606,6 +886,10 @@ def main():
         step = functools.partial(printer_refresh, feed, static, get, printer, camera)
         every = float(os.environ.get("AGG_PRINTER_POLL", "5"))
         threading.Thread(target=poll_forever, args=("printer", step, every), daemon=True).start()
+    if lab:
+        step = functools.partial(lab_refresh, feed, static, lab_get)
+        every = float(os.environ.get("AGG_PROXMENUX_POLL", "10"))
+        threading.Thread(target=poll_forever, args=("proxmenux", step, every), daemon=True).start()
     if spools:
         step = functools.partial(spools_refresh, feed, static, spoolman(spools))
         every = float(os.environ.get("AGG_SPOOLMAN_POLL", "60"))

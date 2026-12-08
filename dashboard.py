@@ -9,7 +9,9 @@ Every page fills the screen; a horizontal swipe moves to the next or previous
 page. The Agents page is an animated 1-bit scene (agents_scene.py, assets/agents):
 only the lines that changed are repainted, and only while it is shown. The Printer
 page (printer_page.py) shows the printer's camera, fetched next to the feed only
-while that page is shown; the Spools page, the spools Spoolman holds.
+while that page is shown; the Spools page, the spools Spoolman holds; the Lab page
+(lab_page.py), the Proxmox host as ProxMenux sees it. A swipe up or down scrolls a
+page of several screens.
 """
 
 import json
@@ -23,6 +25,7 @@ import time
 import zlib
 
 import agents_scene
+import lab_page
 import printer_page
 
 W, H = 480, 320
@@ -197,6 +200,8 @@ def normalise(doc):
             agents, raw = printer_page.parse(p["printer"]), ()
         elif "spoolman" in p:
             agents, raw = printer_page.parse_spools(p["spoolman"]), ()
+        elif "proxmox" in p:
+            agents, raw = lab_page.parse(p["proxmox"]), ()
         elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
@@ -279,8 +284,9 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None, printer=None, spools=None):
+    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None):
         self.s, self.font, self.panel, self.printer_view, self.spools_view = screen, font, panel, printer, spools
+        self.lab_view = lab
         self.pages, self.page = [], 0
         self.failing, self.badge = False, False
         self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
@@ -301,8 +307,9 @@ class Dashboard:
             if sp is not None:
                 self.spools_view.tap(sp, *end, now)
         elif abs(dy) > abs(dx):
-            if sp is not None and abs(dy) >= SWIPE_PX:
-                self.spools_view.scroll(sp, 1 if dy < 0 else -1)  # swiping up brings the next spools up
+            for view, scene in ((self.spools_view, sp), (self.lab_view, self.lab())):
+                if scene is not None and abs(dy) >= SWIPE_PX:
+                    view.scroll(scene, 1 if dy < 0 else -1)  # swiping up brings the next screen up
         else:
             self.swipe(start, end)
 
@@ -315,7 +322,7 @@ class Dashboard:
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
         scene = self.pages[self.page][2] if self.panel and self.pages else None
-        return None if isinstance(scene, printer_page.Printer | printer_page.Spools) else scene
+        return None if isinstance(scene, printer_page.Printer | printer_page.Spools | lab_page.Lab) else scene
 
     def _shown(self, kind, view):
         scene = self.pages[self.page][2] if view and self.pages else None
@@ -328,6 +335,10 @@ class Dashboard:
     def spools(self):
         """The current page's spools when the Spools page is shown; None otherwise."""
         return self._shown(printer_page.Spools, self.spools_view)
+
+    def lab(self):
+        """The current page's Proxmox host when the Lab page is shown; None otherwise."""
+        return self._shown(lab_page.Lab, self.lab_view)
 
     def camera_url(self, feed_url):
         """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
@@ -355,20 +366,22 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, printer, spools, done = self.agents(), self.printer(), self.spools(), []
-        views = ((self.panel, agents), (self.printer_view, printer), (self.spools_view, spools))
+        agents, printer, spools, lab, done = self.agents(), self.printer(), self.spools(), self.lab(), []
+        views = ((self.panel, agents), (self.printer_view, printer), (self.spools_view, spools), (self.lab_view, lab))
         for view, shown in views:  # a view not shown, or back online (repaint what the mark covers): paint it all
             if view and (shown is None or self.badge and not self.failing):
                 view.reset()
         if self.badge and not self.failing:
             self.badge = False
             self.drawn.pop(0, None)
-        if printer is not None or spools is not None:
+        if printer is not None or spools is not None or lab is not None:
             self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
             if printer is not None:
                 done += self.printer_view.draw(printer, self.frame, now)
-            else:
+            elif spools is not None:
                 done += self.spools_view.draw(spools, now)
+            else:
+                done += self.lab_view.draw(lab, now)
         elif agents is None:
             for i in range(ROWS):
                 y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
@@ -444,7 +457,8 @@ def main():
         print(f"agent art not loaded: {type(e).__name__}: {e}", flush=True)
         panel = None
 
-    pages = (printer_page.PrinterPage(screen, big, small, tiny), printer_page.SpoolsPage(screen, big, small, tiny))
+    fonts = (screen, big, small, tiny)
+    pages = (printer_page.PrinterPage(*fonts), printer_page.SpoolsPage(*fonts), lab_page.LabPage(*fonts))
     dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H)
     next_poll, next_camera, was_ok = 0.0, 0.0, None

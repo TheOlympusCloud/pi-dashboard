@@ -1,8 +1,10 @@
+import copy
 import datetime
 import http.server
 import importlib.util
 import io
 import json
+import pathlib
 import sys
 import threading
 import unittest
@@ -814,6 +816,281 @@ class SpoolsPageTest(unittest.TestCase):
             srv.server_close()
         with self.assertRaises(ValueError):
             a.spoolman("ftp://spoolman")
+
+
+# --- the Lab page, from ProxMenux Monitor -------------------------------------------------------------------------
+
+
+class FakeProxMenux:
+    """ProxMenux Monitor on a local port: answers GETs that carry the token, refuses others with 401."""
+
+    TOKEN = "pmx_test"
+
+    def __init__(self, routes):
+        self.requests, fake = [], self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.requests.append((self.command, self.path, self.headers.get("Authorization")))
+                if self.headers.get("Authorization") != f"Bearer {fake.TOKEN}":
+                    return self.reply(401, {"error": "Authentication required"})
+                if self.path not in routes:
+                    return self.reply(404, {"error": "not found"})
+                return self.reply(200, routes[self.path])
+
+            def reply(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class ProxMenuxClientTest(unittest.TestCase):
+    def setUp(self):
+        self.srv = FakeProxMenux({"/api/system": {"hostname": "pve"}})
+
+    def tearDown(self):
+        self.srv.close()
+
+    def test_reads_with_the_token_as_a_bearer_and_gets_only(self):
+        get = a.proxmenux(self.srv.url, FakeProxMenux.TOKEN)
+        self.assertEqual(get("/api/system"), {"hostname": "pve"})
+        self.assertEqual(self.srv.requests, [("GET", "/api/system", "Bearer pmx_test")])
+
+    def test_a_refused_token_is_a_permission_error_without_the_token(self):
+        with self.assertRaises(PermissionError) as caught:
+            a.proxmenux(self.srv.url, "pmx_wrong")("/api/system")
+        self.assertNotIn("pmx_wrong", str(caught.exception))
+        with self.assertRaises(OSError):
+            a.proxmenux(self.srv.url, FakeProxMenux.TOKEN)("/api/missing")
+
+    def test_a_token_with_a_line_break_or_a_bad_url_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            a.proxmenux(self.srv.url, "pmx_SECRET\r\nX: y")
+        self.assertNotIn("SECRET", str(caught.exception))
+        with self.assertRaises(ValueError):
+            a.proxmenux("ftp://monitor", "t")
+
+
+class LabStatesTest(unittest.TestCase):
+    def served(self, feed):
+        return json.loads(feed["body"])["pages"][-1]
+
+    def test_without_a_token_the_page_says_so(self):
+        feed = {}
+        a.lab_refresh(feed, [], None)
+        self.assertEqual(self.served(feed), {"title": "Lab", "proxmox": {"state": "no token"}})
+
+    def test_a_refused_token_and_an_unreachable_monitor_have_their_own_state(self):
+        def refused(path):
+            raise PermissionError("GET /api/system: HTTP 401")
+
+        def broken(path):
+            raise OSError("no route")
+
+        feed = {}
+        self.assertIsInstance(a.lab_refresh(feed, [], refused), PermissionError)
+        self.assertEqual(self.served(feed)["proxmox"], {"state": "denied"})
+        a.lab_refresh(feed, [], broken)
+        self.assertEqual(self.served(feed)["proxmox"], {"state": "offline"})
+
+    def test_the_live_page_replaces_the_static_lab_page_in_place(self):
+        feed = {}
+        static = [{"title": "Lab", "items": [{"name": "nas"}]}, {"title": "Agents", "items": []}]
+        a.lab_refresh(feed, static, None)
+        pages = json.loads(feed["body"])["pages"]
+        self.assertEqual([p["title"] for p in pages], ["Lab", "Agents"])
+        self.assertIn("proxmox", pages[0])
+
+
+# ProxMenux Monitor's replies, reconstructed from its source (mock/proxmenux.json): path -> JSON
+PMX = json.loads(pathlib.Path(__file__).with_name("mock").joinpath("proxmenux.json").read_text())
+
+
+class FakePmx:
+    """get(path) like aggregator.proxmenux's, from PMX; a value that is an exception is raised."""
+
+    def __init__(self, **replace):
+        self.data, self.paths = {**copy.deepcopy(PMX), **replace}, []
+
+    def __call__(self, path):
+        self.paths.append(path)
+        reply = self.data.get(path, OSError(f"GET {path}: HTTP 404"))
+        if isinstance(reply, Exception):
+            raise reply
+        return copy.deepcopy(reply)
+
+    def count(self, nics, extra):
+        """Adds extra bytes to every counter of the network reply's interfaces."""
+        for kind in ("physical_interfaces", "bridge_interfaces", "vm_lxc_interfaces"):
+            for nic in self.data["/api/network"][kind]:
+                nic["bytes_recv"] += extra
+                nic["bytes_sent"] += extra // 2
+
+
+class LabPageTest(unittest.TestCase):
+    def page(self, get=None, cache=None, now=1000.0):
+        return a.lab_page(get or FakePmx(), {} if cache is None else cache, now)
+
+    def test_the_overview_is_built_by_hand_from_the_host_and_its_health(self):
+        got = self.page()
+        self.assertEqual(
+            {k: got[k] for k in ("state", "host", "version", "cpu", "mem", "mem_used", "mem_total", "load", "temp")},
+            {
+                "state": "ok",
+                "host": "pve",
+                "version": "9.0.6",
+                "cpu": 7.4,
+                "mem": 41.3,
+                "mem_used": 25.9,
+                "mem_total": 62.7,
+                "load": [0.82, 0.74, 0.69],
+                "temp": 46,
+            },
+        )
+        self.assertEqual((got["uptime"], got["updates"]), (12 * 86400 + 3 * 3600 + 4 * 60 + 5, 3))
+        self.assertEqual((got["health"], got["summary"]), ("WARNING", "Storage: nas-backup unavailable"))
+        dumped = json.dumps(got)
+        for private in ("S5GXNX0R000000", "192.168.1.53", "a8:a1:59", "root@pam", "UPID"):
+            self.assertNotIn(private, dumped)
+
+    def test_the_network_tree_has_bridges_their_uplink_and_their_guests_with_rates_from_the_counters(self):
+        get, cache = FakePmx(), {}
+        first = self.page(get, cache, 1000.0)["net"]
+        self.assertEqual(
+            first,
+            [
+                {
+                    "name": "vmbr0",
+                    "uplink": "enp3s0",
+                    "speed": 1000,
+                    "up": True,
+                    "guests": [
+                        {"id": 100, "name": "adguard", "type": "ct"},
+                        {"id": 101, "name": "homeassistant", "type": "vm"},
+                    ],
+                }
+            ],
+        )
+        get.count(None, 20000)  # 20 kB in and 10 kB out on every interface over the next 10 s
+        net = self.page(get, cache, 1010.0)["net"][0]
+        self.assertEqual((net["rx"], net["tx"]), (2000, 1000))
+        self.assertEqual([(g["rx"], g["tx"]) for g in net["guests"]], [(2000, 1000), (2000, 1000)])
+        get.data["/api/network"]["vm_lxc_interfaces"][0]["bytes_recv"] = 5  # adguard restarted: no rate this time
+        guests = self.page(get, cache, 1020.0)["net"][0]["guests"]
+        self.assertNotIn("rx", guests[0])
+
+    def test_the_guests_are_every_vm_and_container_with_cpu_memory_and_traffic(self):
+        get, cache = FakePmx(), {}
+        self.page(get, cache, 1000.0)
+        get.count(None, 20000)
+        guests = self.page(get, cache, 1010.0)["guests"]
+        self.assertEqual(
+            [(g["id"], g["type"], g["status"]) for g in guests],
+            [(100, "ct", "running"), (101, "vm", "running"), (105, "vm", "stopped")],
+        )
+        self.assertEqual(
+            {k: guests[1][k] for k in ("name", "cpu", "mem", "maxmem", "rx", "tx")},
+            {"name": "homeassistant", "cpu": 4.3, "mem": 2952790016, "maxmem": 4294967296, "rx": 2000, "tx": 1000},
+        )
+        self.assertNotIn("rx", guests[2])
+
+    def test_disks_pools_storages_sensors_and_ups(self):
+        got = self.page()
+        self.assertEqual(
+            got["disks"],
+            [
+                {
+                    "name": "nvme0n1",
+                    "model": "Samsung SSD 980 PRO 1TB",
+                    "health": "healthy",
+                    "smart": "passed",
+                    "temp": 41,
+                    "wear": 3,
+                    "hours": 15123,
+                }
+            ],
+        )
+        self.assertEqual(got["pools"], [{"name": "rpool", "health": "ONLINE", "cap": 22, "frag": 4}])
+        self.assertEqual(
+            [(s["name"], s["status"], s["pct"]) for s in got["storages"]],
+            [("local", "active", 22.8), ("local-zfs", "active", 22.9), ("nas-backup", "error", 0.0)],
+        )
+        self.assertEqual(
+            got["temps"],
+            [
+                {"name": "CPU Package", "now": 46, "high": 80, "crit": 100},
+                {"name": "NVMe SSD", "now": 42, "high": 82, "crit": 85},
+            ],
+        )
+        self.assertEqual(got["fans"], [{"name": "CPU Fan", "rpm": 812}])
+        self.assertEqual(got["ups"], {"name": "ups", "status": "OL", "charge": 100, "runtime": 2520, "load": 12})
+
+    def test_alerts_are_the_health_checks_the_active_errors_failed_tasks_and_notifications(self):
+        got = self.page()
+        checks = {c["name"]: (c["status"], c.get("reason")) for c in got["checks"]}
+        self.assertEqual(len(checks), 10)
+        self.assertEqual(checks["storage"], ("WARNING", "nas-backup unavailable"))
+        self.assertEqual(checks["updates"], ("INFO", "3 updates pending"))
+        self.assertEqual(
+            got["alerts"],
+            [{"severity": "WARNING", "reason": "Storage nas-backup (nfs) is not available", "since": "12-07 22:01"}],
+        )
+        self.assertEqual(
+            got["tasks"],
+            [
+                {
+                    "type": "qmstart",
+                    "vmid": "105",
+                    "status": "start failed: QEMU exited with code 1",
+                    "end": "12-07 18:22",
+                }
+            ],
+        )
+        self.assertEqual(
+            got["notes"], [{"severity": "WARNING", "title": "pve: Storage warning", "sent": "12-07 22:06"}]
+        )
+
+    def test_heavy_reads_wait_their_period_and_failed_extras_keep_the_page(self):
+        get, cache = FakePmx(), {}
+        for now in (1000.0, 1010.0, 1020.0):
+            self.page(get, cache, now)
+        self.assertEqual(get.paths.count("/api/storage"), 1)  # runs smartctl: every 5 min
+        self.assertEqual(get.paths.count("/api/system"), 3)
+        get.data["/api/health/full?cached=1"] = OSError("GET /api/health/full: HTTP 503")  # just after a restart
+        get.data["/api/storage"] = OSError("timeout")
+        got = self.page(get, cache, 1400.0)
+        self.assertEqual((got["health"], got["disks"][0]["name"]), ("WARNING", "nvme0n1"))  # the last good ones
+        fresh = self.page(FakePmx(**{"/api/storage": OSError("timeout"), "/api/hardware/live": OSError("x")}))
+        self.assertEqual((fresh["disks"], fresh["temps"]), ([], []))
+        with self.assertRaises(OSError):
+            self.page(FakePmx(**{"/api/network": OSError("down")}))  # a read the page needs
+
+    def test_odd_values_are_dropped_not_served(self):
+        vms = [{"vmid": "x"}, "junk", {"vmid": 7, "name": "n" * 99, "type": "lxc", "cpu": "lots", "status": None}]
+        got = self.page(FakePmx(**{"/api/vms": vms, "/api/storage": {"disks": ["junk", {"temperature": 0}]}}))
+        self.assertEqual(got["guests"], [{"id": 7, "name": "n" * 24, "type": "ct", "status": ""}])
+        self.assertEqual(got["disks"], [{"name": "", "model": "", "health": "", "smart": ""}])
+
+    def test_the_monitor_is_read_over_one_connection_with_the_token(self):
+        srv = FakeProxMenux({"/api/system": {"hostname": "pve"}, "/api/vms": []})
+        try:
+            get = a.proxmenux(srv.url, FakeProxMenux.TOKEN)
+            self.assertEqual((get("/api/system"), get("/api/vms")), ({"hostname": "pve"}, []))
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

@@ -3,8 +3,8 @@
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
-- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools page), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
-- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, and its Spools page from Spoolman; the Lab page still comes from `mock/dashboard.json`. Until the aggregator is deployed, the client reads that mock file directly.
+- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools and Lab pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
+- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, and its Lab page from ProxMenux Monitor. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
@@ -40,6 +40,19 @@ A page with `printer` (see the contract) shows a 3D printer that runs Klipper an
 - **Lanes** (bottom): per lane a spool in the filament's colour (dark colours get a halftone dot so a black spool still shows on black), the material, the grams left, the filament's name and its status. The loaded lane is framed in gold and marked `LOADED`.
 - **Offline:** when the printer does not answer two polls in a row, the page says `OFFLINE` and shows no value at all, so nothing old looks live.
 - **Drawing:** each part (camera, print, temperatures, lanes) is repainted only when what it shows changes, and a draw flushes one band.
+
+### Lab page
+
+A page with `proxmox` (see the contract) shows the Proxmox host as ProxMenux Monitor sees it, in screens you scroll through with a swipe up or down (the header shows where you are, `▲2/7▼`). `lab_page.py` lays them out and draws them in the same ink and paper, gold for what needs a look: a gold square marks a warning, a gold line a critical one, an ink square something fine, a dotted one something stopped.
+
+- **PROXMOX** (overview): CPU, memory and CPU temperature in big figures with gold bars, then the health summary, the number of active alerts, guests running, the host's traffic, memory in GiB, load, uptime, pending updates, disks and the UPS.
+- **NETWORK**: a tree of each bridge with its uplink and speed, and under it every VM and container on it, each with its download and upload rate and a gold bar of its share of the busiest guest.
+- **GUESTS**: every VM and container with its CPU (and a bar of it) and memory, or `stopped`.
+- **STORAGE**: each disk's temperature, wear and SMART result with its health; ZFS pools with their state and how full they are; Proxmox storages with their use, or their error.
+- **SENSORS**: temperatures against their high and critical marks, fans, and the UPS (state, charge, time left, load).
+- **ALERTS**: the ten health checks (services, storage, disks, VMs, network, CPU, memory, logs, updates, security) with the reason of any that is not OK, the active alerts since when, failed Proxmox tasks, and the last notifications ProxMenux sent.
+
+A section longer than a screen takes the next ones. Only the lines that change are repainted. Until the aggregator has a ProxMenux API token, the page says so and how to give it one; it also says when the token is refused or ProxMenux does not answer.
 
 ### Spools page
 
@@ -89,6 +102,14 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].printer.layer`, `.layers` | no | the current layer and how many there are |
 | `pages[].printer.temps[]` | no | `name`, `now` and `target` in °C (3 at most); no `target` for a sensor |
 | `pages[].printer.lanes[]` | no | `material`, `color` (`#rrggbb`), `grams` left, filament `name`, `status`, `loaded` (4 at most) |
+| `pages[].proxmox` | instead of `items` | makes the page the Lab page |
+| `pages[].proxmox.state` | no | `ok`; `no token`, `denied` or `offline` (then nothing else) |
+| `pages[].proxmox.host`, `.version`, `.cpu`, `.mem`, `.mem_used`, `.mem_total`, `.load[]`, `.temp`, `.uptime`, `.updates`, `.health`, `.summary` | no | the host: name, Proxmox version, CPU and memory %, GiB, load averages, °C, seconds up, pending updates, `OK`/`WARNING`/`CRITICAL` and its summary |
+| `pages[].proxmox.net[]` | no | bridges: `name`, `uplink`, `speed` (Mb/s), `up`, `rx`/`tx` (B/s) and `guests[]` (`id`, `name`, `type` `vm`/`ct`, `rx`, `tx`) |
+| `pages[].proxmox.guests[]` | no | `id`, `name`, `type`, `status`, `cpu` (%), `mem`/`maxmem` (B), `rx`/`tx` |
+| `pages[].proxmox.disks[]`, `.pools[]`, `.storages[]` | no | disks: `name`, `model`, `health`, `smart`, `temp`, `wear` (%), `hours`; pools: `name`, `health`, `cap`, `frag` (%); storages: `name`, `type`, `status`, `pct`, `total` (GiB) |
+| `pages[].proxmox.temps[]`, `.fans[]`, `.ups` | no | `name`, `now`, `high`, `crit` (°C); `name`, `rpm`; `name`, `status`, `charge` (%), `runtime` (s), `load` (%) |
+| `pages[].proxmox.checks[]`, `.alerts[]`, `.tasks[]`, `.notes[]` | no | `name`, `status`, `reason`; `severity`, `reason`, `since`; `type`, `vmid`, `status`, `end`; `severity`, `title`, `sent` |
 | `pages[].spoolman` | instead of `items` | makes the page the Spools page |
 | `pages[].spoolman.state` | no | `ok`, or `offline` (then no spools are shown) |
 | `pages[].spoolman.spools[]` | no | `material`, `vendor`, `name`, `color` (`#rrggbb`), `grams` left and `initial` grams when full (100 at most, 24 a screen) |
@@ -127,7 +148,7 @@ To re-calibrate, tap the four corners of the screen and read the `raw=` values f
 
 ## Aggregator
 
-`aggregator.py` runs on a lab server or on the Pi. It uses the Python standard library (3.11 or newer), the `multica` CLI when the host has it, and Pillow for the printer's camera. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source (Lab, and Printer without `AGG_PRINTER_URL`) come from `mock/dashboard.json`.
+`aggregator.py` runs on a lab server or on the Pi. It uses the Python standard library (3.11 or newer), the `multica` CLI when the host has it, and Pillow for the printer's camera. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source (Lab without `AGG_PROXMENUX_URL`, Printer without `AGG_PRINTER_URL`) come from `mock/dashboard.json`.
 
 From Multica it serves, for each agent, its name and status; for a working agent the issue it runs and since when; how many runs it finished and failed since midnight and how many wait; and the last issue it finished and when. Nothing else: the aggregator builds these fields itself from run times and issue identifiers and titles, so instructions, MCP config, run results, errors, comments and every other field stay on the server. So does the token. Issue identifiers and titles are cached for 10 minutes. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
@@ -169,6 +190,12 @@ Installed on the Pi, by `deploy/install-aggregator.sh`:
 ### Spools
 
 With `AGG_SPOOLMAN_URL` set to Spoolman (`AGG_SPOOLMAN_URL=https://spoolman.local.theolympus.cloud`), the aggregator adds a Spools page after the others. Every `AGG_SPOOLMAN_POLL` seconds (60) it reads Spoolman's spools (`GET /api/v1/spool`, archived ones excluded) and serves, per spool, only the material, vendor, filament name, colour (the first of a spool of several), grams left and grams when full, and for its details its id, grams used, metres left, nozzle and bed temperatures, diameter, density, location and when it was last used. When Spoolman does not answer, the page is `{"state": "offline"}` and nothing else.
+
+### Lab (ProxMenux)
+
+With `AGG_PROXMENUX_URL` set to ProxMenux Monitor (`AGG_PROXMENUX_URL=https://monitor.local.theolympus.cloud`), the aggregator serves a live Lab page in place of the mock one. It needs a ProxMenux API token: create one in ProxMenux Monitor (Security, API Tokens; `read_only` is enough), then on the aggregator's machine run `sh ~/pi-dashboard/proxmenux-token.sh`. It asks for the token at a hidden prompt, keeps it in `~/.config/pi-dashboard/proxmenux.env` (mode 600) and nowhere else, and restarts the aggregator. Please don't paste the token in a chat or an issue.
+
+Every `AGG_PROXMENUX_POLL` seconds (10) it reads, with GETs only and over one kept-alive connection (so a poll costs the Pi one TLS handshake at most): `/api/system`, `/api/network`, `/api/vms`, `/api/hardware/live` and `/api/health/full?cached=1` every poll; `/api/proxmox-storage`, `/api/events` and `/api/notifications/history` every minute; `/api/storage`, which runs `smartctl`, every 5 minutes. It never calls the endpoints that run ProxMenux's full health audit (`/api/health/full` without `cached=1`, `/api/health/details`, `/api/health/status`) or wake disks (`/api/storage/smart/...`). An extra read that fails keeps its last answer (`cached=1` answers 503 for a few minutes after ProxMenux restarts); one the page needs (system, network, guests) takes the page offline. The traffic rates come from the byte counters between polls, since ProxMenux's own rates keep the last non-zero value for up to an hour. Of all it reads, only the fields in the contract are served: addresses, MACs, serials, users and task ids stay on the aggregator.
 
 ### Moving to another Multica instance
 
