@@ -11,6 +11,7 @@ Pages that have no source yet (Lab, Printer) come from the static file in AGG_ST
 """
 
 import datetime
+import http.client
 import http.server
 import json
 import os
@@ -19,11 +20,80 @@ import shlex
 import subprocess
 import threading
 import time
+import urllib.parse
 
 MAX_TITLE = 200
 ISSUE_TTL = 600  # seconds an issue's identifier and title are reused before they are read again
-RUNS_PAGE, RUNS_PAGES = 200, 5  # the CLI's largest page; a day of up to 1000 runs per agent is counted
+RUNS_PAGE = int(os.environ.get("AGG_RUNS_PAGE", "200"))  # runs per read: 200 is the API's largest page
+RUNS_PAGES = max(1, 1000 // RUNS_PAGE)  # a day of up to 1000 runs per agent is counted
+MAX_BODY = 4 << 20  # bytes of one HTTP response
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
+
+
+class MulticaHTTP:
+    """Reads Multica's HTTP API directly with the standard library, for a host without the CLI (such as the Pi).
+
+    Called like the CLI (run("agent", "list"), run("agent", "tasks", id, "--limit", n, ...), run("issue", "get",
+    id)), so agents_page works with either, and only those three reads exist. It uses the requests the CLI makes:
+    a Bearer token, the workspace as a header, and the next page given in X-Multica-Next-Before(-Id). One
+    connection is kept alive between polls, so a poll costs one TLS handshake at most.
+    """
+
+    def __init__(self, url, token, workspace, timeout=20):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("https", "http") or not parts.hostname:
+            raise ValueError("MULTICA_SERVER_URL must be http(s)://host[:port]")
+        self.parts, self.workspace, self.timeout, self.conn = parts, workspace, timeout, None
+        self.headers = {
+            "Authorization": f"Bearer {token}",
+            "X-Workspace-ID": workspace,
+            "Accept": "application/json",
+            "User-Agent": "pi-dashboard-aggregator",
+        }
+
+    def __call__(self, *args):
+        if args[:2] == ("agent", "list"):
+            return self.get("/api/agents", {"workspace_id": self.workspace})
+        if args[:2] == ("agent", "tasks") and len(args) >= 3:
+            opts = dict(zip(args[3::2], args[4::2]))
+            query = {"limit": opts.get("--limit", str(RUNS_PAGE))} | (
+                {"before": opts["--before"]} if "--before" in opts else {}
+            )
+            return self.get(f"/api/agents/{urllib.parse.quote(args[2], safe='')}/tasks", query)
+        if args[:2] == ("issue", "get") and len(args) == 3:
+            return self.get(f"/api/issues/{urllib.parse.quote(args[2], safe='')}")
+        raise ValueError(f"not a read the aggregator makes: {' '.join(args[:2])}")
+
+    def get(self, path, query=None):
+        target = self.parts.path.rstrip("/") + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
+        for attempt in (1, 2):  # a kept-alive connection the server has closed gets one more try
+            if self.conn is None:
+                kind = http.client.HTTPSConnection if self.parts.scheme == "https" else http.client.HTTPConnection
+                self.conn = kind(self.parts.hostname, self.parts.port, timeout=self.timeout)
+            try:
+                self.conn.request("GET", target, headers=self.headers)
+                reply = self.conn.getresponse()
+                body = reply.read(MAX_BODY + 1)
+                break
+            except (http.client.HTTPException, OSError):
+                self.conn.close()
+                self.conn = None
+                if attempt == 2:
+                    raise
+        if reply.status != 200 or len(body) > MAX_BODY:
+            self.conn.close()
+            self.conn = None
+            raise OSError(f"GET {path}: HTTP {reply.status}" + (" (too large)" if len(body) > MAX_BODY else ""))
+        out = json.loads(body)
+        if isinstance(out, dict) and path.endswith(("/agents", "/tasks")):  # a list may come wrapped in an object
+            out = next((v for v in out.values() if isinstance(v, list)), [])
+        elif isinstance(out, dict) and isinstance(out.get("issue"), dict):
+            out = out["issue"]
+        if isinstance(out, list):
+            out = Page(out)
+            before, before_id = reply.getheader("X-Multica-Next-Before"), reply.getheader("X-Multica-Next-Before-Id")
+            out.cursor = f"{before}|{before_id}" if before and before_id else before
+        return out
 
 
 class Page(list):
@@ -152,6 +222,14 @@ def make_server(host, port, feed):
 
 def main():
     cmd = shlex.split(os.environ.get("AGG_MULTICA", "multica"))
+    if os.environ.get("AGG_SOURCE", "cli") == "http":  # no CLI on this host, the Pi for one: the API directly
+        env = os.environ
+        run = MulticaHTTP(env["MULTICA_SERVER_URL"], env["MULTICA_TOKEN"], env["MULTICA_WORKSPACE_ID"])
+    else:
+
+        def run(*args):
+            return multica(cmd, *args)
+
     poll = float(os.environ.get("AGG_POLL", "30"))
     host, _, port = os.environ.get("AGG_LISTEN", "0.0.0.0:8080").rpartition(":")
     static = []
@@ -163,7 +241,7 @@ def main():
     def poll_forever():
         failing = None
         while True:
-            e = refresh(feed, static, lambda *args: multica(cmd, *args))
+            e = refresh(feed, static, run)
             if (e is not None) != failing:
                 failing = e is not None
                 if e is None:

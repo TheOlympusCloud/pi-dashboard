@@ -92,7 +92,7 @@ To re-calibrate, tap the four corners of the screen and read the `raw=` values f
 
 From Multica it serves, for each agent, its name and status; for a working agent the issue it runs and since when; how many runs it finished and failed since midnight and how many wait; and the last issue it finished and when. Nothing else: the aggregator builds these fields itself from run times and issue identifiers and titles, so instructions, MCP config, run results, errors, comments and every other field stay on the server. So does the token. Issue identifiers and titles are cached for 10 minutes. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
-Install or update it from a checkout with one command, as the user that will run it, without root. The server needs Python 3.11 or newer and the `multica` CLI. The first time, it asks for a Multica personal access token (`mul_...`) at a hidden prompt on the server itself, so the token never reaches your shell history or process list; it is kept in `~/.config/pi-dashboard/multica.env` (mode 600) and nowhere else. The last argument also points the Pi at the new aggregator:
+Install or update it from a checkout with one command, as the user that will run it, without root. The host needs Python 3.11 or newer; with the `multica` CLI it reads Multica through it, without it through Multica's HTTP API. The first time, it asks for a Multica personal access token (`mul_...`) at a hidden prompt on the server itself, so the token never reaches your shell history or process list; it is kept in `~/.config/pi-dashboard/multica.env` (mode 600) and nowhere else. The last argument also points the Pi at the new aggregator:
 
 ```sh
 deploy/install-aggregator.sh user@server https://<multica-server> <workspace-id> admin@<pi-address>
@@ -100,9 +100,20 @@ deploy/install-aggregator.sh user@server https://<multica-server> <workspace-id>
 
 Without the URL and workspace it only updates the code and keeps the settings in `~/pi-dashboard/aggregator.env`. A Multica token can do whatever its account can; for a hard read-only boundary, create it from a separate Multica account with the least rights that still lists the agents.
 
+### On the Pi itself
+
+The aggregator can run on the Pi, next to the dashboard, so the machine that runs Multica needs no change. The Pi has no `multica` CLI, so there the aggregator reads Multica's HTTP API directly with the standard library (`AGG_SOURCE=http`): the same three reads the CLI makes, with the token as a Bearer header. It listens on 127.0.0.1 only, polls once a minute and reads 50 runs at a time. Measured on the B+ with payloads the size of the lab's (2.1 MB for ten agents), a poll costs 0.44 s of CPU, under 1 % at one a minute.
+
+```sh
+deploy/install-aggregator.sh admin@<pi-address> http://<multica-server> <workspace-id> admin@<pi-address>
+ssh -t admin@<pi-address> sh ~/pi-dashboard/multica-token.sh --pi
+```
+
+The second command asks for the token at a hidden prompt, stores it in `~/.config/pi-dashboard/multica.env` (mode 600), starts the aggregator, waits until it serves the agents and only then points the dashboard at it. The token then lives on the Pi: run the one-time root setup (`deploy/pi-setup.sh`), which ends the automatic console login, and prefer a token of an account with the least rights and an `https://` server URL, since over `http://` the token crosses the network in clear.
+
 ### Moving to another Multica instance
 
-Nothing on the Pi or in the art names an agent or an instance: the nameplates, names, tasks and counts all come from the aggregator. To show another instance or workspace, run the installer again with its server URL and workspace ID, after removing the old token on the server (`rm ~/.config/pi-dashboard/multica.env`) so it asks for the new one. Renamed, new or archived agents show up on their own at the next poll, in the order Multica lists them.
+Nothing on the Pi or in the art names an agent or an instance: the nameplates, names, tasks and counts all come from the aggregator. To show another instance or workspace, run the installer again with its server URL and workspace ID, then store that instance's token with `sh ~/pi-dashboard/multica-token.sh` (add `--pi` when the aggregator runs on the Pi). Renamed, new or archived agents show up on their own at the next poll, in the order Multica lists them.
 
 Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 

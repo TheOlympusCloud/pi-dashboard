@@ -1,4 +1,5 @@
 import datetime
+import http.server
 import json
 import sys
 import threading
@@ -180,6 +181,119 @@ class CliTest(unittest.TestCase):
         cli = 'import sys; print("[1, 2]"); print(\'More runs available; use --before "2026-12-07T00:29:16Z|ab" to fetch\', file=sys.stderr)'
         got = a.multica([sys.executable, "-c", cli], "agent", "tasks")
         self.assertEqual((got, got.cursor), ([1, 2], "2026-12-07T00:29:16Z|ab"))
+
+
+class FakeMulticaServer:
+    """Multica's HTTP API as the CLI uses it (see aggregator.MulticaHTTP), on a local port."""
+
+    TOKEN, WORKSPACE = "mul_test", "ws-1"
+
+    def __init__(self, wrap=False):
+        self.requests = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.requests.append((self.path, dict(self.headers)))
+                if self.headers.get("Authorization") != f"Bearer {fake.TOKEN}":
+                    return self.reply(401, {"error": "bad token " + SECRET})
+                path, _, query = self.path.partition("?")
+                if path == "/api/agents":
+                    agents = [{"id": "a1", "name": "Iris", "status": "working", "instructions": SECRET}]
+                    return self.reply(200, {"agents": agents} if wrap else agents)
+                if path == "/api/agents/a1/tasks":
+                    runs = [
+                        {
+                            "status": "running",
+                            "issue_id": "i1",
+                            "started_at": "2026-12-07T11:00:00Z",
+                            "created_at": "2026-12-07T11:00:00Z",
+                        },
+                        {
+                            "status": "completed",
+                            "issue_id": "i1",
+                            "completed_at": "2026-12-07T10:00:00Z",
+                            "created_at": "2026-12-07T09:00:00Z",
+                        },
+                    ]
+                    if "before=" in query:
+                        return self.reply(200, runs[1:])
+                    return self.reply(
+                        200,
+                        runs[:1],
+                        {"X-Multica-Next-Before": "2026-12-07T11:00:00.1Z", "X-Multica-Next-Before-Id": "r1"},
+                    )
+                if path == "/api/issues/i1":
+                    return self.reply(200, {"identifier": "OLY-1", "title": "Case", "description": SECRET})
+                return self.reply(404, {"error": "not found"})
+
+            def reply(self, status, body, headers=()):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                for k, v in dict(headers).items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class HttpSourceTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeMulticaServer()
+
+    def tearDown(self):
+        self.server.close()
+
+    def source(self, token=FakeMulticaServer.TOKEN):
+        return a.MulticaHTTP(self.server.url, token, FakeMulticaServer.WORKSPACE)
+
+    def test_reads_like_the_cli_with_the_token_and_workspace(self):
+        src = self.source()
+        self.assertEqual(src("agent", "list")[0]["name"], "Iris")
+        self.assertEqual(src("issue", "get", "i1")["identifier"], "OLY-1")
+        path, headers = self.server.requests[0]
+        self.assertEqual(path, "/api/agents?workspace_id=ws-1")
+        self.assertEqual((headers["Authorization"], headers["X-Workspace-ID"]), ("Bearer mul_test", "ws-1"))
+
+    def test_pages_with_the_next_before_headers(self):
+        src = self.source()
+        first = src("agent", "tasks", "a1", "--limit", "1")
+        self.assertEqual((len(first), first.cursor), (1, "2026-12-07T11:00:00.1Z|r1"))
+        second = src("agent", "tasks", "a1", "--limit", "1", "--before", first.cursor)
+        self.assertEqual((len(second), second.cursor), (1, None))
+        self.assertIn("before=2026-12-07T11%3A00%3A00.1Z%7Cr1", self.server.requests[-1][0])
+
+    def test_lists_may_come_wrapped(self):
+        self.server.close()
+        self.server = FakeMulticaServer(wrap=True)
+        self.assertEqual(self.source()("agent", "list")[0]["name"], "Iris")
+
+    def test_errors_raise_without_the_token_or_the_body(self):
+        with self.assertRaises(OSError) as caught:
+            self.source("mul_wrong")("agent", "list")
+        self.assertNotIn("mul_wrong", str(caught.exception))
+        self.assertNotIn(SECRET, str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.source()("agent", "create")  # only the three reads exist
+        with self.assertRaises(ValueError):
+            a.MulticaHTTP("ftp://example.org", "t", "w")
+
+    def test_builds_the_agents_page_over_http(self):
+        got = page(self.source())
+        self.assertNotIn(SECRET, json.dumps(got))
+        (iris,) = got["agents"]
+        self.assertEqual((iris["issue"], iris["title"], iris["done"]), ("OLY-1", "Case", 1))
 
 
 class ServerTest(unittest.TestCase):
