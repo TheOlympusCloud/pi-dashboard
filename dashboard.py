@@ -10,8 +10,9 @@ page. The Agents page is an animated 1-bit scene (agents_scene.py, assets/agents
 only the lines that changed are repainted, and only while it is shown. The Printer
 page (printer_page.py) shows the printer's camera, fetched next to the feed only
 while that page is shown; the Spools page, the spools Spoolman holds; the Lab page
-(lab_page.py), the Proxmox host as ProxMenux sees it. A swipe up or down scrolls a
-page of several screens.
+(lab_page.py), the Proxmox host as ProxMenux sees it; the Mining page (mining_page.py),
+a wallet's rigs and earnings on its pool. A swipe up or down scrolls a page of
+several screens.
 """
 
 import array
@@ -27,11 +28,12 @@ import zlib
 
 import agents_scene
 import lab_page
+import mining_page
 import printer_page
 
 W, H = 480, 320
 ROW_H, ROWS = 32, 10
-MAX_PAGES = 4
+MAX_PAGES = 5
 SWIPE_PX = 80  # horizontal travel that turns a press into a page change
 TAP_PX = 30  # a press that travels less than this either way is a tap
 BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
@@ -198,8 +200,8 @@ def normalise(doc):
     """Aggregator JSON -> [(title, ((name, value, state, progress), ...), scene), ...]; raises on a bad shape.
 
     scene is what draws the page instead of rows: None, a tuple of agents_scene.Agent for an Agents page (its
-    items mirror the agents as rows), a printer_page.Printer for a Printer page or a printer_page.Spools for a Spools
-    page (neither has items).
+    items mirror the agents as rows), or for the pages without items a printer_page.Printer (Printer page),
+    printer_page.Spools (Spools page), lab_page.Lab (Lab page) or mining_page.Mining (Mining page).
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
@@ -210,6 +212,8 @@ def normalise(doc):
             agents, raw = printer_page.parse_spools(p["spoolman"]), ()
         elif "proxmox" in p:
             agents, raw = lab_page.parse(p["proxmox"]), ()
+        elif "mining" in p:
+            agents, raw = mining_page.parse(p["mining"]), ()
         elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
@@ -293,9 +297,9 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None):
+    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None, mining=None):
         self.s, self.font, self.panel, self.printer_view, self.spools_view = screen, font, panel, printer, spools
-        self.lab_view = lab
+        self.lab_view, self.mining_view = lab, mining
         self.pages, self.page = [], 0
         self.failing, self.badge = False, False
         self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
@@ -308,15 +312,18 @@ class Dashboard:
         self.failing = True
 
     def press(self, start, end, now):
-        """A press from start to end: a sideways swipe changes the page; on the Spools page, an upward or downward
-        swipe scrolls its spools and a tap opens or closes a spool's details. Any other press does nothing."""
+        """A press from start to end: a sideways swipe changes the page; on the Spools, Lab and Mining pages, an upward
+        or downward swipe moves a screen, and on the Spools and Mining pages a tap opens or closes a spool's or a
+        rig's details. Any other press does nothing."""
         dx, dy = end[0] - start[0], end[1] - start[1]
-        sp = self.spools()
+        sp, mi = self.spools(), self.mining()
         if abs(dx) < TAP_PX and abs(dy) < TAP_PX:
             if sp is not None:
                 self.spools_view.tap(sp, *end, now)
+            elif mi is not None:
+                self.mining_view.tap(mi, *end)
         elif abs(dy) > abs(dx):
-            for view, scene in ((self.spools_view, sp), (self.lab_view, self.lab())):
+            for view, scene in ((self.spools_view, sp), (self.lab_view, self.lab()), (self.mining_view, mi)):
                 if scene is not None and abs(dy) >= SWIPE_PX:
                     view.scroll(scene, 1 if dy < 0 else -1)  # swiping up brings the next screen up
         else:
@@ -331,7 +338,8 @@ class Dashboard:
     def agents(self):
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
         scene = self.pages[self.page][2] if self.panel and self.pages else None
-        return None if isinstance(scene, printer_page.Printer | printer_page.Spools | lab_page.Lab) else scene
+        pages = printer_page.Printer | printer_page.Spools | lab_page.Lab | mining_page.Mining
+        return None if isinstance(scene, pages) else scene
 
     def _shown(self, kind, view):
         scene = self.pages[self.page][2] if view and self.pages else None
@@ -349,6 +357,10 @@ class Dashboard:
         """The current page's Proxmox host when the Lab page is shown; None otherwise."""
         return self._shown(lab_page.Lab, self.lab_view)
 
+    def mining(self):
+        """The current page's wallet when the Mining page is shown; None otherwise."""
+        return self._shown(mining_page.Mining, self.mining_view)
+
     def camera_url(self, feed_url):
         """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
         p = self.printer()
@@ -362,11 +374,14 @@ class Dashboard:
             pass
 
     def next_frame(self):
-        """Monotonic time of the next scene change (open spool details closing, the network's pulses), or None."""
+        """Monotonic time of the next scene change (open spool details closing, the network's pulses, the mining
+        ages), or None."""
         if self.agents() is not None:
             return self.panel.wake
         if self.lab() is not None:
             return self.lab_view.wake
+        if self.mining() is not None:
+            return self.mining_view.wake
         return self.spools_view.wake if self.spools() is not None else None
 
     def row(self, i):
@@ -377,22 +392,37 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, printer, spools, lab, done = self.agents(), self.printer(), self.spools(), self.lab(), []
-        views = ((self.panel, agents), (self.printer_view, printer), (self.spools_view, spools), (self.lab_view, lab))
+        agents, printer, spools, lab, mining, done = (
+            self.agents(),
+            self.printer(),
+            self.spools(),
+            self.lab(),
+            self.mining(),
+            [],
+        )
+        views = (
+            (self.panel, agents),
+            (self.printer_view, printer),
+            (self.spools_view, spools),
+            (self.lab_view, lab),
+            (self.mining_view, mining),
+        )
         for view, shown in views:  # a view not shown, or back online (repaint what the mark covers): paint it all
             if view and (shown is None or self.badge and not self.failing):
                 view.reset()
         if self.badge and not self.failing:
             self.badge = False
             self.drawn.pop(0, None)
-        if printer is not None or spools is not None or lab is not None:
+        if printer is not None or spools is not None or lab is not None or mining is not None:
             self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
             if printer is not None:
                 done += self.printer_view.draw(printer, self.frame, now)
             elif spools is not None:
                 done += self.spools_view.draw(spools, now)
-            else:
+            elif lab is not None:
                 done += self.lab_view.draw(lab, now)
+            else:
+                done += self.mining_view.draw(mining, now)
         elif agents is None:
             for i in range(ROWS):
                 y0, y1, key = i * ROW_H, (i + 1) * ROW_H, self.row(i)
@@ -470,7 +500,12 @@ def main():
         panel = None
 
     fonts = (screen, big, small, tiny)
-    pages = (printer_page.PrinterPage(*fonts), printer_page.SpoolsPage(*fonts), lab_page.LabPage(*fonts))
+    pages = (
+        printer_page.PrinterPage(*fonts),
+        printer_page.SpoolsPage(*fonts),
+        lab_page.LabPage(*fonts),
+        mining_page.MiningPage(*fonts),
+    )
     dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H, flip)
     next_poll, next_camera, was_ok = 0.0, 0.0, None

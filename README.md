@@ -3,14 +3,14 @@
 A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an Adafruit PiTFT 3.5" resistive display. A small aggregator on a lab server collects the data. The Pi only fetches one compact JSON file and draws it.
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
-- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools and Lab pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
-- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, and its Lab page from ProxMenux Monitor. Until the aggregator is deployed, the client reads that mock file directly.
+- Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools, Lab and Mining pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page and on the Mining page's rigs. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
+- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, its Lab page from ProxMenux Monitor, and its Mining page from the mining pool. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
 ## Screen
 
-Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 4 pages are shown, in the order the aggregator sends them.
+Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 5 pages are shown, in the order the aggregator sends them.
 
 Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three.
 
@@ -54,6 +54,18 @@ A page with `proxmox` (see the contract) shows the Proxmox host as ProxMenux Mon
 
 A section the aggregator has no recent data for shows a `no data` marker; until the aggregator has a ProxMenux API token, or when it is refused or ProxMenux does not answer, the page is one screen saying so. A screen is repainted when its data changes, and only the lines that changed are sent. The pulses move 5 times a second inside rows 26-210, and only the lines they change are repainted.
 
+### Mining page
+
+A page with `mining` (see the contract) shows a wallet's rigs on its luckypool.io pool, in its own design, which shares the Lab page's look and reuses its gauges and icons. You scroll through its screens with a swipe up or down. `mining_page.py` draws them with the design's own layout code on the Lab page's `Canvas`, with sprites from `assets/mining` and `assets/lab`; with the design's sample data it gives its mockups pixel for pixel.
+
+- **MINING** (overview): ring gauges for the hashrate against its 24 h average, the rigs online and the progress to the payout. A state emblem reads MINING, DEGRADED (a rig late or offline) or STOPPED, with a line naming the rigs to look at. Then the 1 h, 6 h and 24 h averages, accepted shares, the pending, locked and paid balance with their USD value, PRL earned in 24 h, the price, the next payout at the 24 h rate, and the pool's round effort.
+- **HASHRATE**: the wallet's hashrate over a 72 h axis that ends now, with the rig count under it. A gold line marks every stretch with no hashrate.
+- **WORKERS**, 12 rigs a screen: each rig's hashrate against its own average, its GPUs, miner and last share. A rig is late after 20 minutes without a share and offline after 30, as the pool counts it; late and offline rigs come first, in gold. A tap on a rig opens its details (averages, connection times, region, every GPU) over the other half; a tap or a swipe closes them.
+- **EARNINGS**: PRL and blocks earned over 1 h to 72 h, the last 30 block rewards as bars and a table, and the payouts.
+- **POOL**: the pool's and the network's figures, and the PRL price over 72 h.
+
+When the pool does not answer, or no longer knows the wallet, the page is one screen saying so. Nothing moves: the ages are worked out again every 10 s on the Pi's clock, and only the lines that changed are repainted.
+
 ### Spools page
 
 A page with `spoolman` (see the contract) shows the spools Spoolman holds, as cards of 4 columns by 6 rows under a gold `SPOOLS` badge, the number of spools and the kilograms left. Each card has the spool in its filament's colour (dark colours and unknown ones dotted, an empty spool plain), the grams left, the material and vendor, the filament's name and a gold bar of what is left. Spools of one filament sit together, the emptiest first. With more than 24 spools, they come 24 a screen: swipe up for the next screen, down for the previous one, and the header shows which screen is shown and which way there are more (`▲2/3▼`). When Spoolman does not answer, the page says so and shows no spools. The page is repainted only when the spools change.
@@ -82,7 +94,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 
 | Field | Required | Meaning |
 |---|---|---|
-| `pages[].title` | yes | page name (not drawn); the first 4 pages are shown |
+| `pages[].title` | yes | page name (not drawn); the first 5 pages are shown |
 | `pages[].items[].name` | no | left text |
 | `pages[].items[].value` | no | right text, up to 16 characters, in the state colour |
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
@@ -247,6 +259,8 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 | Agents page, every agent idle | 1.6 % | 2.4 % | 145 /s | 11.4 MB |
 
 The Lab page, measured on 2026-12-08 with the host's real traffic (14 pulses running): its network screen costs the dashboard 12.1 % of the CPU and the whole Pi 19.5 % (509 lines/s), with the pulses at 5 frames a second; at 10, as the design has it, it took 45 % and 58 %. A screen's data changes with every poll (10 s), and repainting it takes 180-480 ms, 2-5 % more. The other screens do not move between polls.
+
+The Mining page, measured on 2026-12-08 with the real data: a screen takes 60-300 ms of the B+'s CPU to draw (Hashrate 0.9 s, for its chart), and it is drawn again when the pool's data changes (every 60 s) and to move its ages on (every 10 s; every 10 minutes for Hashrate, its time axis's pixel). That is about 2-3 % of the CPU while the Overview, Earnings or Pool screen is shown, less on the others. Nothing moves in between.
 
 The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
 
