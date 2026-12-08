@@ -353,9 +353,11 @@ class Dashboard:
             pass
 
     def next_frame(self):
-        """Monotonic time of the next scene change (or of open spool details closing), or None."""
+        """Monotonic time of the next scene change (open spool details closing, the network's pulses), or None."""
         if self.agents() is not None:
             return self.panel.wake
+        if self.lab() is not None:
+            return self.lab_view.wake
         return self.spools_view.wake if self.spools() is not None else None
 
     def row(self, i):

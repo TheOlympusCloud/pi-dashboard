@@ -1,0 +1,343 @@
+{
+ "icon-ct": {
+  "file": "icon-ct.pbm",
+  "w": 10,
+  "h": 10,
+  "colour": "ink"
+ },
+ "icon-vm": {
+  "file": "icon-vm.pbm",
+  "w": 10,
+  "h": 10,
+  "colour": "ink"
+ },
+ "icon-more": {
+  "file": "icon-more.pbm",
+  "w": 10,
+  "h": 10,
+  "colour": "ink"
+ },
+ "icon-nic": {
+  "file": "icon-nic.pbm",
+  "w": 14,
+  "h": 12,
+  "colour": "ink"
+ },
+ "icon-bridge": {
+  "file": "icon-bridge.pbm",
+  "w": 14,
+  "h": 13,
+  "colour": "ink"
+ },
+ "icon-ok": {
+  "file": "icon-ok.pbm",
+  "w": 12,
+  "h": 12,
+  "colour": "ink"
+ },
+ "icon-warning": {
+  "file": "icon-warning.pbm",
+  "w": 12,
+  "h": 12,
+  "colour": "gold"
+ },
+ "icon-critical": {
+  "file": "icon-critical.pbm",
+  "w": 12,
+  "h": 12,
+  "colour": "gold"
+ },
+ "icon-info": {
+  "file": "icon-info.pbm",
+  "w": 12,
+  "h": 12,
+  "colour": "ink"
+ },
+ "icon-disk": {
+  "file": "icon-disk.pbm",
+  "w": 16,
+  "h": 16,
+  "colour": "ink"
+ },
+ "icon-nvme": {
+  "file": "icon-nvme.pbm",
+  "w": 16,
+  "h": 16,
+  "colour": "ink"
+ },
+ "icon-sensor": {
+  "file": "icon-sensor.pbm",
+  "w": 12,
+  "h": 12,
+  "colour": "ink"
+ },
+ "icon-host": {
+  "file": "icon-host.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-nic": {
+  "file": "node-nic.pbm",
+  "mask": "node-nic-mask.pbm",
+  "w": 28,
+  "h": 28,
+  "colour": "ink"
+ },
+ "node-nic-quiet": {
+  "file": "node-nic-quiet.pbm",
+  "mask": "node-nic-quiet-mask.pbm",
+  "w": 28,
+  "h": 28,
+  "colour": "ink"
+ },
+ "node-bridge": {
+  "file": "node-bridge.pbm",
+  "mask": "node-bridge-mask.pbm",
+  "w": 28,
+  "h": 28,
+  "colour": "ink"
+ },
+ "node-bridge-quiet": {
+  "file": "node-bridge-quiet.pbm",
+  "mask": "node-bridge-quiet-mask.pbm",
+  "w": 28,
+  "h": 28,
+  "colour": "ink"
+ },
+ "node-host": {
+  "file": "node-host.pbm",
+  "mask": "node-host-mask.pbm",
+  "w": 40,
+  "h": 40,
+  "colour": "ink"
+ },
+ "node-ct": {
+  "file": "node-ct.pbm",
+  "mask": "node-ct-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-ct-quiet": {
+  "file": "node-ct-quiet.pbm",
+  "mask": "node-ct-quiet-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-vm": {
+  "file": "node-vm.pbm",
+  "mask": "node-vm-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-vm-quiet": {
+  "file": "node-vm-quiet.pbm",
+  "mask": "node-vm-quiet-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-more": {
+  "file": "node-more.pbm",
+  "mask": "node-more-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "node-more-quiet": {
+  "file": "node-more-quiet.pbm",
+  "mask": "node-more-quiet-mask.pbm",
+  "w": 20,
+  "h": 20,
+  "colour": "ink"
+ },
+ "gauge-track": {
+  "file": "gauge-track.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-01": {
+  "file": "gauge-01.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-02": {
+  "file": "gauge-02.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-03": {
+  "file": "gauge-03.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-04": {
+  "file": "gauge-04.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-05": {
+  "file": "gauge-05.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-06": {
+  "file": "gauge-06.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-07": {
+  "file": "gauge-07.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-08": {
+  "file": "gauge-08.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-09": {
+  "file": "gauge-09.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-10": {
+  "file": "gauge-10.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-11": {
+  "file": "gauge-11.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-12": {
+  "file": "gauge-12.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-13": {
+  "file": "gauge-13.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-14": {
+  "file": "gauge-14.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-15": {
+  "file": "gauge-15.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-16": {
+  "file": "gauge-16.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-17": {
+  "file": "gauge-17.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-18": {
+  "file": "gauge-18.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-19": {
+  "file": "gauge-19.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-20": {
+  "file": "gauge-20.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-21": {
+  "file": "gauge-21.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-22": {
+  "file": "gauge-22.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-23": {
+  "file": "gauge-23.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "gauge-24": {
+  "file": "gauge-24.pbm",
+  "w": 76,
+  "h": 76,
+  "colour": "ink"
+ },
+ "emblem-ok": {
+  "file": "emblem-ok.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "ink"
+ },
+ "emblem-warning": {
+  "file": "emblem-warning.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "gold"
+ },
+ "emblem-critical": {
+  "file": "emblem-critical.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "gold"
+ },
+ "emblem-no-token": {
+  "file": "emblem-no-token.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "gold"
+ },
+ "emblem-denied": {
+  "file": "emblem-denied.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "gold"
+ },
+ "emblem-offline": {
+  "file": "emblem-offline.pbm",
+  "w": 48,
+  "h": 48,
+  "colour": "ink"
+ }
+}

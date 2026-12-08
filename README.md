@@ -43,16 +43,16 @@ A page with `printer` (see the contract) shows a 3D printer that runs Klipper an
 
 ### Lab page
 
-A page with `proxmox` (see the contract) shows the Proxmox host as ProxMenux Monitor sees it, in screens you scroll through with a swipe up or down (the header shows where you are, `▲2/7▼`). `lab_page.py` lays them out and draws them in the same ink and paper, gold for what needs a look: a gold square marks a warning, a gold line a critical one, an ink square something fine, a dotted one something stopped.
+A page with `proxmox` (see the contract) shows the Proxmox host as ProxMenux Monitor sees it, in its own design: six screens you scroll through with a swipe up or down (the header shows where you are, `↑2/6↓`), in the same ink and paper with gold for what needs a look. `lab_page.py` draws them with the design's own layout code, ported to the Pi's standard library (`Canvas`: rectangles, the 4x4 halftone, 1-bit sprites from `assets/lab`, Terminus text); with the design's sample data it gives its mockups pixel for pixel.
 
-- **PROXMOX** (overview): CPU, memory and CPU temperature in big figures with gold bars, then the health summary, the number of active alerts, guests running, the host's traffic, memory in GiB, load, uptime, pending updates, disks and the UPS.
-- **NETWORK**: a tree of each bridge with its uplink and speed, and under it every VM and container on it, each with its download and upload rate and a gold bar of its share of the busiest guest.
-- **GUESTS**: every VM and container with its CPU (and a bar of it) and memory, or `stopped`.
-- **STORAGE**: each disk's temperature, wear and SMART result with its health; ZFS pools with their state and how full they are; Proxmox storages with their use, or their error.
-- **SENSORS**: temperatures against their high and critical marks, fans, and the UPS (state, charge, time left, load).
-- **ALERTS**: the ten health checks (services, storage, disks, VMs, network, CPU, memory, logs, updates, security) with the reason of any that is not OK, the active alerts since when, failed Proxmox tasks, and the last notifications ProxMenux sent.
+- **PROXMOX** (overview): ring gauges for CPU, memory and CPU temperature, the health emblem with the summary, a square per guest (running or not), the host's traffic, uptime, updates, alerts and disks, and the Proxmox storages as bars.
+- **NETWORK**, one per bridge with guests: the uplink NIC, the host and the bridge, then every guest as a node on a 9 × 4 grid (more than 36: the busiest 35 and a `+N` node). Pulses run along each busy guest's line (2 kB/s and up, the 12 busiest flows and the uplink's): downloads in ink towards the guest, uploads in gold back, faster and longer the more traffic, as on ProxMenux's own network view. Under the tree, the four busiest guests with their rates.
+- **GUESTS**: every VM and container (32 a screen) with a CPU and a memory bar; a VM's id in inverse.
+- **STORAGE**: a tile per disk (health, temperature, model, SMART, wear or hours; gold when it needs a look), the ZFS pools and the Proxmox storages as bars.
+- **SENSORS**: the single sensors against their limits, a bar per core for each CPU package, and the fans.
+- **ALERTS**: the ten health checks as tiles, the active alerts, failed tasks and the notifications ProxMenux sent.
 
-A section longer than a screen takes the next ones; one the aggregator has no recent data for is left out, and the overview says `no data` for it. Only the lines that change are repainted. Until the aggregator has a ProxMenux API token, the page says so and how to give it one; it also says when the token is refused or ProxMenux does not answer.
+A section the aggregator has no recent data for shows a `no data` marker; until the aggregator has a ProxMenux API token, or when it is refused or ProxMenux does not answer, the page is one screen saying so. A screen is repainted when its data changes, and only the lines that changed are sent. The pulses move 5 times a second inside rows 26-210, and only the lines they change are repainted.
 
 ### Spools page
 
@@ -232,6 +232,8 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 | Agents page, 4 working, 1 blocked | 8.1 % | 9.9 % | 440 /s | 14.6 MB |
 | Agents page, 1 blocked, the rest idle | 3.2 % | 4.0 % | 164 /s | 12.7 MB |
 | Agents page, every agent idle | 1.6 % | 2.4 % | 145 /s | 11.4 MB |
+
+The Lab page, measured on 2026-12-08 with the host's real traffic (14 pulses running): its network screen costs the dashboard 12.1 % of the CPU and the whole Pi 19.5 % (509 lines/s), with the pulses at 5 frames a second; at 10, as the design has it, it took 45 % and 58 %. A screen's data changes with every poll (10 s), and repainting it takes 180-480 ms, 2-5 % more. The other screens do not move between polls.
 
 The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
 
