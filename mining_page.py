@@ -127,7 +127,7 @@ def status(w, now):
 
 
 def natural(name):
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in re.split(r"(\d+)", name)]
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p.lower()) for p in re.split(r"(\d+)", name)]
 
 
 def rigs(m, now):

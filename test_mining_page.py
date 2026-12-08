@@ -70,6 +70,8 @@ class ParseTest(unittest.TestCase):
                 raw = served([rig("a")])
                 raw[section][key] = value
                 self._draws_every_screen(page, raw, (section, key, value))
+        for name in ("rig1²", "①2", "rig٣", "", "\x00\u200b"):  # digits int() refuses, and odd text
+            self._draws_every_screen(page, served([rig(name), rig("rig2", 1500)]), name)
         rows = [[NOW + 1e9, 1, 1], ["x", None, 3], [0, 1e308, -1], [NOW, 5], "row"]
         raw = served([rig("a", login=1e308, since=-1), {"name": None}, "not a rig"])
         raw |= {"history": rows, "prices": rows, "rewards": [{"amount": 0}] * 3, "payments": [{"time": 1e308}]}
