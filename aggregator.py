@@ -70,18 +70,20 @@ CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]  # the Agents art's 4x4 ordered dither
 MAX_SPOOLS = 100
-# ProxMenux Monitor reads: path -> seconds between reads (0: every poll). The cheap ones every poll; /api/storage runs
-# smartctl, so every 5 min. Never /api/health/full without cached=1, /health/details or /health/status: full audits.
+# ProxMenux Monitor reads: path -> (seconds between reads, 0: every poll; seconds a reply is kept while reads fail;
+# the page's sections it feeds, dropped once it is older than that). /api/storage runs smartctl and upsc in
+# /api/hardware/live is uncached, so they are read less often. Never /api/health/full without cached=1,
+# /health/details or /health/status: they run ProxMenux's full audit.
 LAB_READS = {
-    "/api/system": 0,
-    "/api/network": 0,
-    "/api/vms": 0,
-    "/api/hardware/live": 0,
-    "/api/health/full?cached=1": 0,
-    "/api/proxmox-storage": 60,
-    "/api/events?limit=30": 60,
-    "/api/notifications/history?limit=10": 60,
-    "/api/storage": 300,
+    "/api/system": (0, 0, ()),
+    "/api/network": (0, 0, ()),
+    "/api/vms": (0, 0, ()),
+    "/api/hardware/live": (30, 90, ("temps", "fans", "ups")),
+    "/api/health/full?cached=1": (0, 900, ("health", "summary", "checks", "alerts")),  # 503 for minutes after a restart
+    "/api/proxmox-storage": (60, 180, ("storages",)),
+    "/api/events?limit=30": (60, 180, ("tasks",)),
+    "/api/notifications/history?limit=10": (60, 180, ("notes",)),
+    "/api/storage": (300, 900, ("disks", "pools")),
 }
 LAB_NEEDED = ("/api/system", "/api/network", "/api/vms")  # without these there is no page; the rest may fail
 HEALTH_CATEGORIES = ("services", "storage", "disks", "vms", "network", "cpu", "memory", "logs", "updates", "security")
@@ -473,19 +475,20 @@ def _put(out, key, v, digits=None):
 
 def lab_page(get, cache, now):
     """The Lab page's object from ProxMenux Monitor (README: Lab page), read with get(path); builds every field by
-    hand, so nothing else leaks (addresses, serials, users, task ids stay here). Reads are spaced as LAB_READS says;
-    an extra read that fails keeps its last reply, one the page needs raises."""
+    hand, so nothing else leaks (addresses, serials, users, task ids stay here). Reads are spaced as LAB_READS says.
+    A read the page needs raises when it fails (PermissionError for a refused token). Any other read that fails,
+    refused included, keeps its last reply for a while, then its sections go: no data rather than old data."""
     data = {}
-    for path, period in LAB_READS.items():
+    for path, (period, keep, _) in LAB_READS.items():
         hit = cache.get(path)
         if hit is None or now - hit[0] >= period:
             try:
                 hit = cache[path] = (now, get(path))
-            except PermissionError:
-                raise
             except Exception:
                 if path in LAB_NEEDED:
                     raise
+                if hit and now - hit[0] > keep:
+                    hit = cache.pop(path) and None
         data[path] = hit[1] if hit else None
 
     def obj(path):
@@ -590,7 +593,7 @@ def lab_page(get, cache, now):
         out["storages"].append(one)
     hw = obj("/api/hardware/live")
     out["temps"] = []
-    for t in _dicts(hw.get("temperatures"), 16):
+    for t in _dicts(hw.get("temperatures"), 48):  # every CPU core comes first: room for the disks after them
         one = {"name": _text(t.get("name"), 20)}
         _put(one, "now", t.get("current", t.get("value")))
         for key, field in (("high", "high"), ("crit", "critical")):
@@ -642,6 +645,10 @@ def lab_page(get, cache, now):
         {"severity": _text(n.get("severity"), 10), "title": _text(n.get("title"), 80), "sent": _when(n.get("sent_at"))}
         for n in _dicts(obj("/api/notifications/history?limit=10").get("history"), 10)
     ]
+    for path, (_, _, sections) in LAB_READS.items():
+        if data[path] is None:  # no reply, or one too old to show
+            for key in sections:
+                out.pop(key, None)
     return out
 
 

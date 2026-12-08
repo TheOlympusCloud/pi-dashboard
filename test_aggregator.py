@@ -1074,15 +1074,60 @@ class LabPageTest(unittest.TestCase):
         got = self.page(get, cache, 1400.0)
         self.assertEqual((got["health"], got["disks"][0]["name"]), ("WARNING", "nvme0n1"))  # the last good ones
         fresh = self.page(FakePmx(**{"/api/storage": OSError("timeout"), "/api/hardware/live": OSError("x")}))
-        self.assertEqual((fresh["disks"], fresh["temps"]), ([], []))
+        self.assertFalse({"disks", "pools", "temps", "fans", "ups"} & fresh.keys())  # no data, not "none"
         with self.assertRaises(OSError):
             self.page(FakePmx(**{"/api/network": OSError("down")}))  # a read the page needs
+
+    def test_a_kept_reply_is_dropped_once_too_old_rather_than_shown_as_live(self):
+        get, cache = FakePmx(), {}
+        self.page(get, cache, 1000.0)
+        for path in ("/api/health/full?cached=1", "/api/storage", "/api/hardware/live"):
+            get.data[path] = OSError("HTTP 503")  # a stuck health collector, a hung smartctl, a UPS timing out
+        soon = self.page(get, cache, 1060.0)
+        self.assertEqual(
+            (soon["health"], soon["temps"][0]["name"], soon["disks"][0]["name"]), ("WARNING", "CPU Package", "nvme0n1")
+        )
+        later = self.page(get, cache, 1000.0 + 15 * 60 + 1)
+        self.assertFalse({"health", "summary", "checks", "alerts", "temps", "disks", "pools"} & later.keys())
+
+    def test_a_refused_extra_read_only_loses_its_part_of_the_page(self):
+        got = self.page(FakePmx(**{"/api/events?limit=30": PermissionError("GET /api/events: HTTP 403")}))
+        self.assertEqual((got["state"], "tasks" in got, len(got["guests"])), ("ok", False, 3))
+        with self.assertRaises(PermissionError):
+            self.page(FakePmx(**{"/api/system": PermissionError("GET /api/system: HTTP 401")}))
 
     def test_odd_values_are_dropped_not_served(self):
         vms = [{"vmid": "x"}, "junk", {"vmid": 7, "name": "n" * 99, "type": "lxc", "cpu": "lots", "status": None}]
         got = self.page(FakePmx(**{"/api/vms": vms, "/api/storage": {"disks": ["junk", {"temperature": 0}]}}))
         self.assertEqual(got["guests"], [{"id": 7, "name": "n" * 24, "type": "ct", "status": ""}])
         self.assertEqual(got["disks"], [{"name": "", "model": "", "health": "", "smart": ""}])
+
+    def test_a_connection_the_monitor_closed_is_opened_again(self):
+        ports = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # promises keep-alive, then hangs up after each reply
+
+            def do_GET(self):
+                ports.append(self.client_address[1])
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            get = a.proxmenux(f"http://127.0.0.1:{srv.server_address[1]}", "t")
+            self.assertEqual([get("/api/system") for _ in range(3)], [{}, {}, {}])
+            self.assertEqual(len(set(ports)), 3)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_the_monitor_is_read_over_one_connection_with_the_token(self):
         srv = FakeProxMenux({"/api/system": {"hostname": "pve"}, "/api/vms": []})

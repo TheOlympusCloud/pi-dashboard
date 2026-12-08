@@ -89,7 +89,20 @@ def parse(raw):
     running = sum(g.get("status") == "running" for g in guests)
     alerts = list(raw.get("alerts") or [])
     disks = list(raw.get("disks") or [])
-    bad = [x for x in disks if x.get("health") not in ("healthy", None)]
+    bad = sum(x.get("health") in ("warning", "critical") for x in disks)
+    unsure = sum(x.get("health") not in ("healthy", "warning", "critical") for x in disks)  # unknown, in standby
+    if "disks" not in raw:  # the aggregator has no recent reply for them
+        disk_row = (0, "disks", "no data", "info", None)
+    elif bad:
+        disk_row = (0, "disks", f"{bad} need a look", "warn", None)
+    else:
+        disk_row = (
+            0,
+            "disks",
+            f"{len(disks) - unsure} healthy" + (f", {unsure} unknown" if unsure else ""),
+            "info" if unsure else "ok",
+            None,
+        )
     rx = sum(_num(b.get("rx")) or 0 for b in bridges)
     tx = sum(_num(b.get("tx")) or 0 for b in bridges)
     load = " ".join(f"{v:.2f}" for v in raw.get("load") or [] if _num(v) is not None)
@@ -103,18 +116,20 @@ def parse(raw):
         (
             0,
             "health",
-            _str(raw.get("summary"), 60) or _str(raw.get("health")) or "?",
+            _str(raw.get("summary"), 60) or _str(raw.get("health")) or "no data",
             MARKS.get(raw.get("health"), "info"),
             None,
         ),
-        (0, "alerts", f"{len(alerts)} active" if alerts else "none", "warn" if alerts else "ok", None),
+        (0, "alerts", "no data", "info", None)
+        if "alerts" not in raw
+        else (0, "alerts", f"{len(alerts)} active" if alerts else "none", "warn" if alerts else "ok", None),
         (0, "guests", f"{running} of {len(guests)} running", "", None),
         (0, "network", f"↓{_rate(rx)} ↑{_rate(tx)}", "", None),
         (0, "memory", mem, "", None),
         (0, "load", load or "?", "", None),
         (0, "uptime", took(raw["uptime"]) if _num(raw.get("uptime")) is not None else "?", "", None),
         (0, "updates", "?" if updates is None else f"{updates:.0f} pending", "info" if updates else "", None),
-        (0, "disks", f"{len(bad)} need a look" if bad else f"{len(disks)} healthy", "warn" if bad else "ok", None),
+        disk_row,
     ]
     if isinstance(raw.get("ups"), dict):
         overview.append(_ups(raw["ups"]))

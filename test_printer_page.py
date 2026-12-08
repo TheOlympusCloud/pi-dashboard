@@ -345,6 +345,10 @@ class SpoolPopupTest(unittest.TestCase):
         self.page.scroll(many, 1)
         self.page.draw(many, 1)
         self.assertIsNone(self.page.wake)
+        self.page.tap(many, *pp.card_spool(0), 2)
+        self.page.scroll(many, 1)  # already the last screen: still a swipe, so the details close
+        self.page.draw(many, 2)
+        self.assertIsNone(self.page.wake)
 
     def test_taps_beside_the_spools_do_nothing(self):
         self.page.tap(self.sp, 300, 10, 0)  # the header

@@ -364,9 +364,7 @@ class SpoolsPage(Page):
         self.drawn, self.chosen, self.until, self.wake, self.top = {}, None, 0, None, 0
 
     def scroll(self, sp, step):
-        top = min(max(self.top + step, 0), _screens(sp) - 1)
-        if top != self.top:
-            self.top, self.chosen = top, None
+        self.top, self.chosen = min(max(self.top + step, 0), _screens(sp) - 1), None  # a swipe closes the details
 
     def tap(self, sp, x, y, now):
         cards = _cards(sp, self.top)

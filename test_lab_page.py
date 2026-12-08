@@ -60,6 +60,14 @@ class ParseTest(unittest.TestCase):
         self.assertIn(("Storage nas-backup (nfs) is not available", "12-07 22:01", "warn"), alerts)
         self.assertIn(("qmstart 105: start failed: QEMU exited with code 1", "12-07 18:22", "crit"), alerts)
 
+    def test_sections_without_data_say_so_and_an_unknown_disk_is_not_a_problem(self):
+        _, _, rows = lp.parse({"state": "ok"}).screens[0]
+        values = {row[1]: row[2] for row in rows}
+        self.assertEqual((values["health"], values["alerts"], values["disks"]), ("no data", "no data", "no data"))
+        disks = [{"name": "sda", "health": "healthy"}, {"name": "sdb", "health": "unknown"}]
+        _, _, rows = lp.parse({"state": "ok", "disks": disks}).screens[0]
+        self.assertEqual(next(row[2:4] for row in rows if row[1] == "disks"), ("1 healthy, 1 unknown", "info"))
+
     def test_a_long_section_takes_as_many_screens_as_it_needs(self):
         page = served()
         page["guests"] = [dict(page["guests"][0], id=k) for k in range(lp.ROWS * 2 + 1)]
