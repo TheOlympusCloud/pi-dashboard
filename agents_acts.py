@@ -14,7 +14,8 @@ from agents_scene import (
     FX,
     HEAD,
     ICON_AT,
-    MUG_POS,
+    MUG_ART,
+    PLANT_POS,
     PLATES_Y,
     TEXT,
     Sprite,
@@ -22,6 +23,8 @@ from agents_scene import (
     _eye,
     _wrap,
     act,
+    art,
+    big,
     ellipse,
     hhmm,
     on_ink,
@@ -67,18 +70,6 @@ def act_stretch(s):
     yield 300
     s.look("oval")
     yield 500
-
-
-@act("working", 1)
-def act_coffee(s):
-    yield from s.gaze(9, 7, 900)
-    s.say("coffee time", 1800)
-    for k in range(4):
-        s.fx(f"st{k}", s.rise(f"st{k}", FX["steam"], MUG_POS[0] + 4 + k * 3, MUG_POS[1] - 10, steps=8))
-        yield 250
-    s.look(art_="happy")
-    yield 1000
-    s.look(art_=None, dx=7, dy=-1)
 
 
 @act("working", 1)
@@ -716,10 +707,12 @@ def react_finished(s, name):
     s.say(f"nice work, {name}!", 2400)
     s.fx("conf", s.burst("conf", 150, 10, n=14, steps=12, spread=6, fall=True, ms=110))
     s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=6, sprite=FX["star"], steps=6, spread=5))
+    s.fx("trophy", trophy_for(s, name))
     for look in ("lit", "dim", "lit", None):
         s._plate(name, look)
         yield 250
-    yield 1300
+    yield from hop(s, 8, 2)
+    yield 700
     s.canvas.drop("icon")
     s.look(art_=None)
 
@@ -730,6 +723,7 @@ def react_blocked(s, name):
         s._set_mood("blocked")
     dx, dy = s.towards(name)
     s.look("round", dx=dx, dy=dy)
+    s.move(-4, 0)  # startled
     for shake in (-3, 3, -3, 3, 0):
         s._plate(name, dx=shake)
         yield 60
@@ -738,7 +732,9 @@ def react_blocked(s, name):
     s.canvas.put("icon", on_ink(BIG["bang"]), *ICON_AT["bang"], 6)
     s.screen([name.upper()[:13], issue[:13], "", "", "  BLOCKED"], invert=True)
     s.fx("drop", s.rise("drop", FX["drop"], 90, 62, steps=8, dy=3, wobble=0, ms=150))
-    yield 1800
+    yield 600
+    s.move(0, 0)
+    yield 1200
     s.canvas.drop("icon")
 
 
@@ -748,6 +744,7 @@ def react_unblocked(s, name):
     yield 400
     s.look(lid=0.0, art_="happy")
     s.say(f"phew, {name} is free", 1500)
+    yield from hop(s, 4)
     x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
     s.fx(f"s{name}", s.burst(f"s{name}", x + w // 2, py, n=4, sprite=FX["spark"], steps=5))
     yield 1400
@@ -758,3 +755,421 @@ def react_unblocked(s, name):
 def react_alarm(s, _):
     s._set_mood("blocked")
     yield from act_alarm(s)
+
+
+# --- props the pet moves with its halo, and moves of its own -----------------------------------------------------
+
+BOOK = big(
+    art(
+        " ####### ####### ",
+        "#.......#.......#",
+        "#.#####.#.#####.#",
+        "#.......#.......#",
+        "#.####..#.####..#",
+        "#.......#.......#",
+        "#.#####.#.#####.#",
+        "#.......#.......#",
+        " ################",
+    )
+)
+PAGE = big(art("   #####", "  #....#", " #.###.#", "#......#", "#.####.#", "#......#", "########"))
+BALL = big(art(" ## ", "#..#", "#..#", " ## "))
+PLANE = big(art("##        ", ".####     ", " .######  ", ".####     ", "##        "))
+TROPHY = big(
+    art("#########", "#.......#", " #.....# ", "  #...#  ", "   ###   ", "    #    ", "   ###   ", "  #####  ")
+)
+BALLOON = big(art(" ### ", "#...#", "#...#", "#...#", " #.# ", "  #  ", "  #  ", " #   ", "  #  ", "   # "))
+NIGHTCAP = big(
+    art(
+        "               ##",
+        "             ##..",
+        "           ##..# ",
+        "         ##...#  ",
+        "       ##....#   ",
+        "     ##......#   ",
+        "   ##........#   ",
+        " ##..........#   ",
+        "##############   ",
+        "################ ",
+    )
+)
+DUMBBELL = big(art("##       ##", "##       ##", "###########", "##       ##", "##       ##"))
+CAN = big(art("   ####   #", "  #....#  #", "  #.....## ", "  #....#   ", "  #....#   ", "   ####    "))
+LENS = big(art(" #### ", "#....#", "#....#", "#....#", "#....#", " #### ", "     #", "      #"))
+
+
+def glasses():
+    """Big round glasses around the eyes: a 3 px rim and a bridge."""
+    d = 30
+    w = EYES[1][0] - EYES[0][0] + d
+    inner = [0, 0, 0] + [r << 3 for r in ellipse(d - 6, d - 6)] + [0, 0, 0]
+    ring = [o & ~i for o, i in zip(ellipse(d, d), inner)]
+    rows = [r << (w - d) | r for r in ring]
+    for k in (d // 2 - 1, d // 2):
+        rows[k] |= ((1 << (w - 2 * d)) - 1) << d  # the bridge
+    return Sprite(w, rows, rows)
+
+
+GLASSES = glasses()
+
+
+def prop(s, name, sprite, x, y, z=6):
+    s.canvas.put(f"prop:{name}", sprite, round(x), round(y), z)
+
+
+def drop(s, *names):
+    s.canvas.drop(*(f"prop:{n}" for n in names))
+
+
+def carry(s, name, sprite, start, end, steps=8, ms=110, arc=0):
+    """Floats a prop from start to end with the halo glowing, along an arc arc px high."""
+    s.spin(1, 70)
+    for k in range(steps + 1):
+        t = k / steps
+        prop(
+            s,
+            name,
+            sprite,
+            start[0] + (end[0] - start[0]) * t,
+            start[1] + (end[1] - start[1]) * t - arc * 4 * t * (1 - t),
+        )
+        yield ms
+
+
+def at_body(dx, dy):
+    """A point dx, dy from the pet's centre."""
+    return 126 + dx, 91 + dy
+
+
+def hop(s, height=8, times=1):
+    """The pet hops: up, up, down, a little squash."""
+    for _ in range(times):
+        for dy in (-height // 2, -height, -height // 2, 0, 4, 0):
+            s.move(0, dy)
+            yield 70
+
+
+def sway(s, beats, dx=4, ms=260):
+    for k in range(beats):
+        s.move(dx if k % 2 else -dx, 0)
+        yield ms
+    s.move(0, 0)
+
+
+@act("working", 2)
+def act_coffee(s):
+    """Floats the mug over to its mouth, sips, sighs, floats it back."""
+    yield from s.gaze(9, 7, 600)
+    mouth = at_body(44, 30)
+    start = s.mug_at
+    s.mug_at = (-100, -100)  # the ambient track leaves the mug to us
+    s.canvas.drop("mug")
+    yield from carry(s, "mug", MUG_ART, start, mouth, steps=8, arc=10)
+    s.look(art_="happy")
+    s.say(s.rng.choice(["slurp", "ahh, coffee", "mmm"]), 1400)
+    for k in range(3):
+        s.fx(f"st{k}", s.rise(f"st{k}", FX["steam"], mouth[0] + 4 + k * 4, mouth[1] - 8, steps=6))
+        yield 300
+    yield 600
+    s.look(art_=None)
+    yield from carry(s, "mug", MUG_ART, mouth, start, steps=8, arc=6)
+    drop(s, "mug")
+    s.mug_at = start
+    s.look(dx=7, dy=-1)
+
+
+@act("working", 2)
+def act_read_with_glasses(s):
+    """Puts on its glasses, leans in to the monitor and reads the current task."""
+    a = current(s)
+    if not a:
+        return
+    s.move(4, 0)
+    prop(s, "glasses", GLASSES, EYES[0][0] - 15 + 4, EYES[0][1] - 15, 7)
+    s.screen([a.name.upper()[:13], a.issue[:13], *_wrap(a.title, 13)[:3]])
+    for dy in (-2, 1, 4, 7):
+        for dx in (4, 8):
+            s.look(dx=dx, dy=dy)
+            yield 300
+    drop(s, "glasses")
+    s.move(0, 0)
+    s.look(dx=7, dy=-1)
+    yield 400
+
+
+@act("working", 1)
+def act_magnifier(s):
+    """Looks over the monitor's text with a magnifying glass."""
+    yield from s.typing(notes(s)[:3], speed=(80, 160))
+    for x, y in ((294, 64), (316, 70), (338, 76), (318, 88), (296, 94), (330, 100)):
+        prop(s, "lens", LENS, x, y, 7)
+        s.look(dx=6 + (x - 294) // 12, dy=(y - 64) // 10)
+        yield 280
+    drop(s, "lens")
+    s.look(art_="happy")
+    yield 700
+    s.look(art_=None)
+
+
+@act("working", 2)
+def act_paper_plane(s):
+    """Folds a note into a paper plane and flies it to a colleague's nameplate."""
+    work = [a for a in s.working() if a.name in s.plates]
+    if not work:
+        return
+    a = s.rng.choice(work)
+    x, w, py = s.plates[a.name]
+    s.say(f"note for {a.name}", 1500)
+    yield 500
+    start, end = at_body(70, 10), (x + w // 2 - 5, py - 6)
+    s.look(dx=max(-9, min(9, (end[0] - 150) // 25)), dy=5)
+    yield from carry(s, "plane", PLANE, start, end, steps=10, ms=90, arc=40)
+    drop(s, "plane")
+    s._plate(a.name, dy=-2)
+    s.fx("pl", s.burst("pl", end[0] + 5, end[1] + 6, n=4, sprite=FX["spark"], steps=4))
+    yield 300
+    s._plate(a.name)
+
+
+@act("working", 1)
+def act_juggle(s):
+    """Juggles three balls with its halo while it thinks."""
+    s.say("thinking...", 1400, think=True)
+    s.spin(2, 80)
+    cx, top = 126, 8
+    for k in range(18):
+        for b in range(3):
+            phase = (k + b * 4) % 12 / 12
+            half = phase * 2 % 1  # each ball arcs left to right, then back
+            x = cx - 40 + 80 * half if phase < 0.5 else cx + 40 - 80 * half
+            y = top + 30 * (2 * half - 1) ** 2
+            prop(s, f"ball{b}", BALL, x, y)
+        s.look(dx=max(-9, min(9, int((cx - 126) / 10))), dy=-7)
+        yield 110
+    drop(s, "ball0", "ball1", "ball2")
+    s.look(dx=7, dy=-1)
+
+
+@act("working", 1)
+def act_dance(s):
+    """A little dance to the beat, notes flying."""
+    s.say("♪ break time ♪" if "♪" in s.art.tiny.f.map else "break time!", 1600)
+    s.spin(2, 90)
+    for k in range(8):
+        s.move(4 if k % 2 else -4, -4 if k % 4 == 1 else 0)
+        if k % 2:
+            s.fx(f"n{k}", s.rise(f"n{k}", FX["note"], 120 + (k % 3) * 30, 20, steps=6, ms=120))
+        yield 220
+    s.move(0, 0)
+    s.look("oval", dx=7, dy=-1)
+
+
+@act("working", 1)
+def act_tend_plant(s):
+    """Waters the desk plant (a leaf for each run finished today) and admires it."""
+    px, py = PLANT_POS
+    yield from s.gaze(-9, 7, 600)
+    yield from carry(s, "can", CAN, at_body(40, 20), (px + 12, py - 14), steps=8, arc=20)
+    for k in range(5):
+        s.fx(f"w{k}", s.rise(f"w{k}", FX["dot"], px + 10 + k % 2 * 3, py - 6, steps=5, dy=3, wobble=0, ms=100))
+        yield 180
+    drop(s, "can")
+    done = sum(a.done for a in s.agents or ())
+    s.say(f"{done} leaves today" if done else "it will grow", 1600)
+    s.look(art_="happy")
+    yield 1200
+    s.look(art_=None, dx=7, dy=-1)
+
+
+@act("working", 2)
+def act_happy_hop(s):
+    """Hops for joy when work got done today."""
+    done = sum(a.done for a in s.agents or ())
+    if not done:
+        return
+    s.look(art_="happy")
+    yield from hop(s, 8, 2)
+    s.fx("hop", s.burst("hop", 126, 30, n=6, sprite=FX["spark"], steps=5, spread=6))
+    yield 400
+    s.look(art_=None)
+
+
+@act("working", 1)
+def act_nod_along(s):
+    """Nods along as it reads the board."""
+    work = s.working()
+    rows = [f"{a.name[:8].upper():8}{took(s.clock() - a.since) if a.since else '':>5}" for a in work[:4]]
+    s.screen(["at work:", *rows])
+    for k in range(6):
+        s.move(0, 4 if k % 2 == 0 else 0)
+        s.look(dx=7, dy=k)
+        yield 260
+    s.move(0, 0)
+
+
+@act("working", 1)
+def act_shake_it_off(s):
+    """After a failed run today: shakes its head, then gets back to it."""
+    failed = sum(a.failed for a in s.agents or ())
+    if not failed:
+        return
+    s.screen(["failed today:", f"{failed:>13}"])
+    s.look("round")
+    for k in range(6):
+        s.move(4 if k % 2 else -4, 0)
+        yield 120
+    s.move(0, 0)
+    s.say("try again", 1200)
+    yield 1200
+    s.look("oval")
+
+
+# --- blocked: nerves -----------------------------------------------------------------------------------------------------
+
+
+@act("blocked", 2)
+def act_shiver(s):
+    s.look("round", dx=0, dy=0)
+    for k in range(10):
+        s.move(4 if k % 2 else 0, 0)
+        yield 90
+    s.move(0, 0)
+    s.fx("drop", s.rise("drop", FX["drop"], 90, 62, steps=7, dy=3, wobble=0, ms=150))
+    yield 700
+
+
+@act("blocked", 2)
+def act_slump(s):
+    s.look("round", lid=0.4)
+    for dy in (4, 8):
+        s.move(0, dy)
+        yield 400
+    s.say("...still waiting", 1600)
+    yield 1700
+    s.move(0, 0)
+    s.look(lid=0.0)
+    yield 300
+
+
+@act("blocked", 2)
+def act_pace(s):
+    """Paces left and right, eyes on the stuck agent's nameplate."""
+    name = s.blocked_names()[0]
+    dx, dy = s.towards(name)
+    for x in (-4, -8, -4, 0, 4, 8, 4, 0):
+        s.move(x, 0)
+        s.look("round", dx=dx, dy=dy)
+        yield 300
+
+
+@act("blocked", 1)
+def act_fidget(s):
+    """Juggles nervously, too fast."""
+    s.spin(2, 60)
+    for k in range(14):
+        for b in range(2):
+            phase = (k + b * 3) % 6 / 6
+            prop(s, f"ball{b}", BALL, 100 + 52 * phase, 6 + 20 * (2 * phase - 1) ** 2)
+        yield 90
+    drop(s, "ball0", "ball1")
+
+
+# --- idle: the night shift -------------------------------------------------------------------------------------------------
+
+
+@act("idle", 2)
+def act_nightcap(s):
+    """Floats its nightcap on, sleeps in it, floats it off."""
+    s.look("slit", lid=0.6)
+    cap = (128, 6)  # on the ring, tilted to the right
+    for y in (-36, -24, -12, cap[1]):
+        prop(s, "cap", NIGHTCAP, cap[0], y, 7)
+        yield 200
+    s.look(lid=1.0)
+    for k in range(3):
+        s.fx(f"z{k}", s.rise(f"z{k}", FX["Z" if k % 2 else "z"], HEAD[0] + 10, HEAD[1], 12, -3, 2, 200))
+        yield 1300
+    drop(s, "cap")
+    yield 600
+
+
+@act("idle", 2)
+def act_breathe(s):
+    """Sleeps with slow breaths: the pet rises and sinks."""
+    s.look("slit", lid=1.0)
+    for k in range(6):
+        s.move(0, -4 if k % 2 == 0 else 0)
+        yield 900
+    s.move(0, 0)
+
+
+@act("idle", 1)
+def act_night_read(s):
+    """Reads a book at night, page after page, until it nods off and the book drops."""
+    s.look("slit", lid=0.3, dx=0, dy=6)
+    book = at_body(-34, 40)
+    prop(s, "book", BOOK, *book)
+    for k in range(4):
+        yield 900
+        prop(s, "page", PAGE, book[0] + 18, book[1] - 14, 7)
+        yield 200
+        drop(s, "page")
+        s.look(lid=0.3 + k * 0.15)
+    s.look(lid=1.0)
+    for y in range(book[1], book[1] + 40, 8):
+        prop(s, "book", BOOK, book[0], y)
+        yield 90
+    drop(s, "book")
+    s.fx("z", s.rise("z", FX["z"], HEAD[0], HEAD[1], 10, -3, 2, 200))
+    yield 1500
+
+
+@act("idle", 1)
+def act_workout(s):
+    """Lifts a dumbbell with its halo, a few reps, then a rest."""
+    s.look("round")
+    bar = at_body(-22, 52)
+    for rep in range(4):
+        for y in (0, -12, -24, -12):
+            prop(s, "dumbbell", DUMBBELL, bar[0], bar[1] + y)
+            yield 140
+        s.look(art_="squint" if rep % 2 else None)
+    drop(s, "dumbbell")
+    s.look(art_=None, shape="slit", lid=0.6)
+    s.say("phew", 1000)
+    yield 1200
+
+
+@act("idle", 1)
+def act_ball_play(s):
+    """Bounces a ball across the desk, eyes following it."""
+    s.look("slit", lid=0.2)
+    x = 30.0
+    for k in range(20):
+        x += 12
+        y = 196 - 28 * (1 - ((k % 5) / 2 - 1) ** 2)  # a bounce every five steps
+        prop(s, "ball", BALL, x, y)
+        s.look(dx=max(-9, min(9, int((x - 150) / 15))), dy=5)
+        yield 110
+    drop(s, "ball")
+    s.look(lid=1.0, dx=0, dy=0)
+
+
+# --- reactions get props too --------------------------------------------------------------------------------------------
+
+
+def trophy_for(s, name):
+    """A trophy rises from an agent's nameplate."""
+    x, w, py = s.plates.get(name, (240, 0, PLATES_Y))
+    for y in range(py - 4, py - 40, -6):
+        prop(s, "trophy", TROPHY, x + w // 2 - 4, y)
+        yield 90
+    yield 600
+    drop(s, "trophy")
+
+
+def balloon_from(s, x, y):
+    for k in range(14):
+        prop(s, "balloon", BALLOON, x + (2 if k % 4 < 2 else -2), y - k * 8)
+        yield 120
+    drop(s, "balloon")

@@ -28,7 +28,16 @@ def write_art(root, **manifest):
         "colors": {"paper": [0, 0, 0], "ink": [255, 255, 255]},
         "plates": {k: f"plate_{k}.pbm" for k in sc.MOODS},
         "layers": {
-            "halo": {"file": "halo.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 3},
+            "body": {
+                "file": "body.pbm",
+                "mask": "mask.pbm",
+                "x": 48,
+                "y": 23,
+                "w": 16,
+                "h": 8,
+                "frames": 3,
+                "moods": {"working": [0, 1], "idle": [2], "blocked": [2]},
+            },
             "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
         },
     }
@@ -36,7 +45,8 @@ def write_art(root, **manifest):
     (root / "manifest.json").write_text(json.dumps(m))
     for k, mood in enumerate(sc.MOODS):
         (root / f"plate_{mood}.pbm").write_bytes(pbm(sc.W, [1 << k] + [0] * (sc.H - 1)))
-    (root / "halo.pbm").write_bytes(pbm(16, [0xFFFF] * 24))
+    (root / "body.pbm").write_bytes(pbm(16, [0xFFFF] * 24))
+    (root / "mask.pbm").write_bytes(pbm(16, [0x0FF0] * 8))
     (root / "keys.pbm").write_bytes(pbm(16, [0x0F0F] * 12))
     return root
 
@@ -118,20 +128,20 @@ class SceneArtTest(unittest.TestCase):
     def test_shipped_art_loads(self):
         art = sc.SceneArt(str(SHIPPED), *fonts())
         self.assertTrue(all(len(p) == sc.H for p in art.plates.values()))
-        self.assertEqual([len(art.frames[k][2]) for k in ("halo", "keys")], [12, 12])
+        self.assertEqual([len(art.frames[k][2]) for k in ("body", "keys")], [14, 12])
 
     def test_bad_art_is_rejected(self):
         cases = {
             "old version": {"version": 3},
             "frames larger than the strip": {
                 "layers": {
-                    "halo": {"file": "halo.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 4},
+                    "body": {"file": "body.pbm", "x": 48, "y": 23, "w": 16, "h": 8, "frames": 4, "moods": {}},
                     "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
                 }
             },
             "frames off the screen": {
                 "layers": {
-                    "halo": {"file": "halo.pbm", "x": 470, "y": 23, "w": 16, "h": 8, "frames": 3},
+                    "body": {"file": "body.pbm", "x": 470, "y": 23, "w": 16, "h": 8, "frames": 3, "moods": {}},
                     "keys": {"file": "keys.pbm", "x": 192, "y": 140, "w": 16, "h": 4, "frames": 3},
                 }
             },
@@ -307,6 +317,8 @@ class SceneTest(unittest.TestCase):
                         self.assertEqual(left & set(scene.canvas.layers), set())
                         self.assertIsNone(scene.eye["art"])
                         self.assertLessEqual(scene.spins, 2)
+                        self.assertEqual([n for n in scene.canvas.layers if n.startswith("prop:")], [])
+                        self.assertEqual((scene.offset, scene.mug_at), ((0, 0), sc.MUG_POS))
 
     def test_the_reaction_queue_stays_short(self):
         self.run_to(feed(), 5)

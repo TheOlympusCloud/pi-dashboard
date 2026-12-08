@@ -7,8 +7,8 @@ A black-and-white halftone scene for the Agents page: a small orb-shaped pet at 
 | File | Content |
 |---|---|
 | `manifest.json` | version 4: colours, the plate of each mood, where the moving layers sit, and `scene`, the description of the render the plates come from |
-| `scene/plate_idle.pbm`, `scene/plate_working.pbm`, `scene/plate_blocked.pbm` | the 480x320 background of each mood, without eyes and with an empty monitor; the client draws those |
-| `scene/halo.pbm` | the pet and its halo in each of the 12 render frames (the glow travels round the ring), stacked vertically |
+| `scene/plate_idle.pbm`, `scene/plate_working.pbm`, `scene/plate_blocked.pbm` | the 480x320 background of each mood without the pet and with an empty monitor; the client draws those |
+| `scene/body.pbm`, `scene/body_mask.pbm` | the pet and its halo, cut out along an ellipse: the 12 working frames (the glow travels round the ring), then idle and blocked, stacked vertically; the mask is the ellipse |
 | `scene/keys.pbm` | the keyboard in each of the 12 render frames (different keys lit), stacked vertically |
 | `scene/idle.pbm`, `scene/blocked.pbm`, `scene/working.pbm`, `scene/working_loop.pbm` | the 480x208 render the plates and layers are built from |
 | `tools/render_scene.py` | Blender script that builds the scene and renders the greyscale frames |
@@ -20,7 +20,7 @@ All images are binary PBM (P4): a set bit is drawn in `ink`, a clear bit in `pap
 
 ## Plates and layers
 
-`build_layers.py` takes the render (480x208) as the top of the screen and continues the desk below it in the same ordered dither: the light under the monitor spreads and fades, and the desk's front edge sits at line 300. It removes the pet's eyes and whatever the monitor shows, because the client draws those for every expression and program. `layers` in the manifest gives the position, size and frame count of `halo` and `keys`, and the monitor's screen area as `screen`.
+`build_layers.py` takes the render (480x208) as the top of the screen and continues the desk below it in the same ordered dither: the light under the monitor spreads and fades, and the desk's front edge sits at line 300. It removes the pet's eyes and whatever the monitor shows, because the client draws those for every expression and program. It cuts the pet out of the plates and fills the hole with the wall and desk around it (a smooth fill of their grey, dithered on the same screen-anchored grid), so the client can move the pet in steps of 4 px without a seam. `layers` in the manifest gives the position, size and frames of `body` (with the frames of each mood) and `keys`, and the monitor's screen area as `screen`.
 
 ## How the scene is drawn
 

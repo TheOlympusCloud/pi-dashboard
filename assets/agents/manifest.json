@@ -18,13 +18,36 @@
     "blocked": "scene/plate_blocked.pbm"
   },
   "layers": {
-    "halo": {
-      "file": "scene/halo.pbm",
-      "x": 48,
-      "y": 23,
-      "w": 152,
-      "h": 137,
-      "frames": 12
+    "body": {
+      "file": "scene/body.pbm",
+      "mask": "scene/body_mask.pbm",
+      "x": 52,
+      "y": 19,
+      "w": 149,
+      "h": 145,
+      "frames": 14,
+      "moods": {
+        "working": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "idle": [
+          12
+        ],
+        "blocked": [
+          13
+        ]
+      }
     },
     "keys": {
       "file": "scene/keys.pbm",

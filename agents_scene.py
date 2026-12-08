@@ -45,7 +45,8 @@ TEXT = (292, 62, 13, 5)  # the monitor's text area: x, y, columns, lines of the 
 BUBBLE = (186, 3)  # top-left of speech bubbles, right of the pet's head
 HEAD = (178, 40)  # where bubbles point and particles start
 LED = (374, 146)  # the monitor's power light
-MUG_POS = (440, 224)
+MUG_POS = (200, 211)  # on the desk by the pet, so it can float the mug over
+PLANT_POS = (16, 190)
 PLATES_Y = 258
 
 
@@ -220,13 +221,25 @@ class SceneArt:
                 raise ValueError(f"plate {mood} is {w}x{h}, not {W}x{H}")
             self.plates[mood] = rows
         self.frames = {}
-        for name in ("halo", "keys"):
+        for name in ("body", "keys"):
             spec = m["layers"][name]
             w, h, rows = read_pbm(f"{root}/{spec['file']}")
             n, fh = spec["frames"], spec["h"]
             if (w, h) != (spec["w"], fh * n) or not (0 <= spec["x"] <= W - w and 0 <= spec["y"] <= H - fh):
                 raise ValueError(f"{name} frames do not match the manifest or leave the screen")
-            self.frames[name] = (spec["x"], spec["y"], [Sprite(w, rows[f * fh : (f + 1) * fh]) for f in range(n)])
+            mask = None
+            if "mask" in spec:  # the body is cut out along it, so it can move over the plate
+                mw, mh, mask = read_pbm(f"{root}/{spec['mask']}")
+                if (mw, mh) != (w, fh):
+                    raise ValueError(f"{name} mask is {mw}x{mh}, not {w}x{fh}")
+            frames = [rows[f * fh : (f + 1) * fh] for f in range(n)]
+            sprites = [Sprite(w, [b & k for b, k in zip(f, mask)], mask) if mask else Sprite(w, f) for f in frames]
+            self.frames[name] = (spec["x"], spec["y"], sprites)
+        self.body = {mood: m["layers"]["body"]["moods"][mood] for mood in MOODS}
+        if not all(
+            self.body[mood] and all(0 <= f < len(self.frames["body"][2]) for f in self.body[mood]) for mood in MOODS
+        ):
+            raise ValueError("every mood needs body frames that exist")
         self.small, self.tiny = Glyphs(small), Glyphs(tiny)
         if self.tiny.w * TEXT[2] > 84 or self.tiny.h * TEXT[3] > 62:
             raise ValueError("the tiny font does not fit the monitor")
@@ -281,20 +294,22 @@ FX = {
     "steam": art(" #", "# ", " #", "# "),
 }
 LED_ART = (art(" # ", "###", " # "), art("###", "###", "###"))  # dim, bright
-MUG_ART = art(
-    " ##########   ",
-    "#..........#  ",
-    "############  ",
-    "#.#........###",
-    "#.#........# #",
-    "#.#........# #",
-    "#.#........# #",
-    "#.#........###",
-    "#.#........#  ",
-    "#.#........#  ",
-    "#..........#  ",
-    " #........#   ",
-    "  ########    ",
+MUG_ART = big(
+    art(
+        " ##########   ",
+        "#..........#  ",
+        "############  ",
+        "#.#........###",
+        "#.#........# #",
+        "#.#........# #",
+        "#.#........# #",
+        "#.#........###",
+        "#.#........#  ",
+        "#.#........#  ",
+        "#..........#  ",
+        " #........#   ",
+        "  ########    ",
+    )
 )
 EYE_ART = {
     k: big(v)
@@ -357,6 +372,7 @@ class Scene:
         self.eye = {"shape": "slit", "lid": 0.0, "dx": 0, "dy": 0, "art": None}
         self.events, self.tasks, self.cursor, self.reacting, self.act = [], [], 0, False, None
         self.halo_ms, self.halo_dir, self.spins, self.next_sweep, self.had_data = 110, 1, 0, 0, False
+        self.offset, self.body_frame, self.mug_at = (0, 0), 0, MUG_POS
         self.shown, self.wake, self.np_cache = None, None, {}
         ink, paper = (_rgb565(*art_.colors[k]) for k in ("ink", "paper"))
         self.lut = [b"".join(ink if b >> (7 - i) & 1 else paper for i in range(8)) for b in range(256)]
@@ -477,8 +493,21 @@ class Scene:
     def _set_mood(self, mood):
         self.mood = mood
         self.canvas.set_plate(self.art.plates[mood])
-        self.canvas.drop("halo", "keys", "screen", "icon", "cursor", "led")
+        self.canvas.drop("keys", "screen", "icon", "cursor", "led")
+        self._body(self.art.body[mood][0])
         self.look({"working": "oval", "blocked": "round", "idle": "slit"}[mood], dx=0, dy=0)
+
+    def _body(self, frame):
+        """Shows body frame (with the glow where it is on the halo) at the body's offset."""
+        x, y, frames = self.art.frames["body"]
+        self.body_frame = frame
+        self.canvas.put("body", frames[frame], x + self.offset[0], y + self.offset[1], 1)
+
+    def move(self, dx=0, dy=0):
+        """Moves the pet by dx, dy px from its place, in steps of 4: on the dither's grid, so it leaves no seam."""
+        self.offset = (round(dx / 4) * 4, round(dy / 4) * 4)
+        self._body(self.body_frame)
+        self.look()
 
     def look(self, shape=None, lid=None, dx=None, dy=None, art_=False):
         """Sets the eyes; art_ selects a drawn pair (happy, x, star, left/right squint) or False for shapes."""
@@ -495,7 +524,8 @@ class Scene:
             else:
                 w, h = SHAPES[e["shape"]]
                 sp = _eye(w, h, e["lid"], i == 1)
-            self.canvas.put(f"eye{i}", sp, cx - w // 2 + e["dx"], cy - sp.h // 2 + e["dy"], 5)
+            ox, oy = self.offset
+            self.canvas.put(f"eye{i}", sp, cx - w // 2 + e["dx"] + ox, cy - sp.h // 2 + e["dy"] + oy, 5)
 
     def screen(self, lines=(), invert=False, cursor=False):
         """The monitor shows the last 5 of lines, 13 characters each, with a block cursor after the last."""
@@ -537,7 +567,10 @@ class Scene:
         """Clears what an act cut off by a reaction may have left: its icon, lit keys, snore bubble, firefly, the
         eyes it drew or half-closed, and a spin it started."""
         self.canvas.drop("icon", "keys", "snot", "fly")
+        self.canvas.drop_prefix("prop:")
         self.spin(0)
+        self.move(0, 0)
+        self.mug_at = MUG_POS
         self.look(lid=0.0, art_=None)
 
     def note(self, name, mark, issue=""):
@@ -598,8 +631,8 @@ class Scene:
             elif look == "alert":  # a double frame
                 double = side | 1 << (w - 2) | 2
                 rows = [inside, full] + [double | t for t in text[2:-2]] + [full, inside]
-            else:
-                rows = [(inside if r in (0, h - 1) else side) & dots[r % 2] | text[r] & dots[r % 2] for r in range(h)]
+            else:  # a dotted frame; the name stays solid, so it reads in the small font too
+                rows = [(inside if r in (0, h - 1) else side) & dots[r % 2] | text[r] for r in range(h)]
             sp = self.np_cache[name, look] = Sprite(w, rows + [inside & dots[0]], None)
         self.canvas.put(f"np:{name}", sp, x + dx, y + dy, 4)
 
@@ -621,18 +654,16 @@ class Scene:
 
     def halo(self):
         """The glow on the halo rests, runs round the ring now and then, and spins when an act asks for it."""
-        x, y, frames = self.art.frames["halo"]
-        f = 0
+        frames, f = self.art.body["working"], 0
         while True:
             if self.mood != "working":
-                self.canvas.drop("halo")
                 f = self.spins = 0
                 yield 500
                 continue
             if self.spins <= 0 and self.t >= self.next_sweep:
                 self.spin(1)
             if self.spins <= 0:
-                self.canvas.put("halo", frames[0], x, y, 1)  # at rest; the plate looks the same
+                self._body(frames[0])  # at rest
                 yield 300
                 continue
             f = (f + self.halo_dir) % len(frames)
@@ -640,7 +671,7 @@ class Scene:
                 self.spins -= 1
                 if self.spins <= 0:  # a full spin is ~100 lines a frame, the scene's dearest move: rest a while
                     self.next_sweep = self.t + self.rng.randint(8000, 20000)
-            self.canvas.put("halo", frames[f], x, y, 1)
+            self._body(frames[f])
             yield self.halo_ms
 
     def spin(self, turns, ms=110, direction=1):
@@ -653,14 +684,15 @@ class Scene:
         while True:
             n += 1
             mood = self.mood
-            self.canvas.put("mug", MUG_ART, *MUG_POS, 4)
+            self.canvas.put("mug", MUG_ART, *self.mug_at, 6)
+            self.canvas.put("plant", plant(min(7, sum(a.done for a in self.agents or ()))), *PLANT_POS, 4)
             if mood == "working" and puff == 0 and self.rng.random() < 0.05:
                 puff = 6  # constant steam costs as much as the eyes and the monitor together: it comes in puffs
             if puff:
                 puff -= 1
                 for k in range(3):
-                    x = MUG_POS[0] + 4 + k * 4 + (1 if (n + k) % 4 < 2 else -1)
-                    self.canvas.put(f"steam{k}", FX["steam"], x, MUG_POS[1] - 8 - ((n + k * 3) % 9) * 2, 4)
+                    x = self.mug_at[0] + 7 + k * 6 + (1 if (n + k) % 4 < 2 else -1)
+                    self.canvas.put(f"steam{k}", FX["steam"], x, self.mug_at[1] - 8 - ((n + k * 3) % 9) * 2, 4)
             else:
                 self.canvas.drop("steam0", "steam1", "steam2")
             if mood == "idle" and n % 2:
@@ -778,6 +810,23 @@ def _wrap(text, width):
         else:
             cur = f"{cur} {word}".strip()
     return out + [cur] if cur else out
+
+
+@functools.lru_cache(maxsize=8)
+def plant(leaves):
+    """A potted plant with a leaf per run finished today (7 at most): the desk shows the day's work."""
+    rows = [" " * 15] * 18
+    stem = 7
+    grid = [list(r) for r in rows]
+    for y in range(18 - 2 * leaves - 2, 18):
+        grid[y][stem] = "#"
+    for k in range(leaves):
+        y = 16 - 2 * k
+        side = -1 if k % 2 else 1
+        for d in (1, 2, 3):
+            grid[y - (d == 3)][stem + side * d] = "#"
+    pot = ["  ###########  ", "  #.........#  ", "   #.......#   ", "   #.......#   ", "    #######    "]
+    return big(art(*("".join(r) for r in grid), *pot))
 
 
 def hhmm(t):
