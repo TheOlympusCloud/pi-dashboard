@@ -363,6 +363,7 @@ class Scene:
     def __init__(self, screen, art_, seed=None, clock=time.time):
         animations()  # the acts register themselves on import
         self.clock, self.log, self.info, self.names, self.stuck_at = clock, [], {}, [], {}
+        self.fail_base = {}  # agent -> its failed count when its current run began
         self.s, self.art = screen, art_
         self.rng = random.Random(seed)
         self.canvas = Canvas(art_.plates["idle"])
@@ -452,6 +453,8 @@ class Scene:
         ]
         for name in self.names:
             self._plate(name)
+        bases = dict(self.fail_base)  # a failure may be counted a poll before the agent stops working
+        self.fail_base = {a.name: bases.get(a.name, a.failed) for a in agents if MOOD.get(a.status) == "working"}
         if not offline and not self.log:  # start the log from what the agents finished today
             now = time.localtime(self.clock())
             midnight = self.clock() - now.tm_hour * 3600 - now.tm_min * 60 - now.tm_sec
@@ -476,7 +479,8 @@ class Scene:
                 if state != was[0] or (state == "working" and issue != was[1]):
                     kind = {"working": "started", "blocked": "blocked"}.get(state)
                     kind = kind or ("unblocked" if was[0] == "blocked" else "finished")
-                    if kind == "finished" and name in old_info and self.info[name].failed > old_info[name].failed:
+                    base = bases.get(name, old_info[name].failed if name in old_info else 0)
+                    if kind == "finished" and self.info[name].failed > base:
                         kind = "failed"  # the run ended, but in failure
                     events.append((kind, name))
                     mark = {"started": ">", "blocked": "!", "unblocked": "~", "finished": "+", "failed": "x"}[kind]

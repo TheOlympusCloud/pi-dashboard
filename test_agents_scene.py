@@ -388,6 +388,16 @@ class SceneTest(unittest.TestCase):
         self.assertTrue(said and not any("nice" in t for t in said))
         self.assertNotIn("prop:trophy", scene.canvas.layers)
 
+    def test_a_failure_counted_a_poll_early_is_still_a_failure(self):
+        scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: 1_800_000_000)
+        scene.draw((sc.Agent("Iris", "working", "OLY-7", "x"),), 0)
+        scene.draw((sc.Agent("Iris", "working", "OLY-7", "x", failed=1),), 1)  # the run failed between two reads
+        scene.draw((sc.Agent("Iris", "idle", failed=1),), 2)
+        self.assertEqual(scene.log[-1][2], "x")
+        scene.draw((sc.Agent("Iris", "working", "OLY-8", "y", failed=1),), 3)
+        scene.draw((sc.Agent("Iris", "idle", done=1, failed=1),), 4)  # this run went fine
+        self.assertEqual(scene.log[-1][2], "+")
+
     def test_the_log_starts_from_what_was_finished_and_grows_with_the_feed(self):
         now = 1_800_000_000
         scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: now)
