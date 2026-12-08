@@ -272,7 +272,7 @@ class SceneTest(unittest.TestCase):
 
     def test_an_interrupted_act_leaves_nothing_behind(self):
         """Every act, cut off at several of its steps by a reaction, leaves no drawing or state of its own."""
-        moods = {name: mood for mood, acts in sc.ACTS.items() for _, name in acts}
+        moods = {f.__name__: mood for mood, acts in sc.ACTS.items() for _, f in acts}
         changes = {
             "working": [(feed(Iris="working"), feed(Iris="working", Talos="working")), (feed(Iris="working"), feed())],
             "blocked": [(feed(Argus="error"), feed(Argus="error", Iris="working")), (feed(Argus="error"), feed())],
@@ -280,13 +280,13 @@ class SceneTest(unittest.TestCase):
         }
         for name, mood in sorted(moods.items()):
             for before, after in changes[mood]:
-                steps = sum(1 for _ in getattr(sc.Scene(Screen(), self.art, seed=1), name)()) if mood else 0
+                steps = sum(1 for _ in sc.animations()[name](sc.Scene(Screen(), self.art, seed=1))) if mood else 0
                 for cut in sorted({0, 1, 2, steps // 2, max(steps - 1, 0)}):
                     with self.subTest(act=name, cut=cut, after=after[2][1]):
                         scene = sc.Scene(Screen(), self.art, seed=1)
                         scene.draw(before, 0)
                         scene.slots.pop("director")  # the act below stands in for the director
-                        act = getattr(scene, name)()
+                        act = sc.animations()[name](scene)
                         for _ in range(cut):
                             next(act, None)
                         scene.canvas.compose()
@@ -320,10 +320,10 @@ class SceneTest(unittest.TestCase):
 
     def test_every_act_and_reaction_plays_to_the_end(self):
         self.scene.draw(feed(Iris="working"), 0)
-        for name in sc.ANIMATIONS:
+        for name, play in sc.animations().items():
             with self.subTest(name):
                 args = ["working" if name == "react_online" else "Iris"] if name.startswith("react_") else []
-                gen = getattr(self.scene, name)(*args)
+                gen = play(self.scene, *args)
                 for _ in range(500):
                     try:
                         self.assertGreater(next(gen), 0)
@@ -334,8 +334,8 @@ class SceneTest(unittest.TestCase):
                     self.fail("did not finish")
 
     def test_more_than_fifty_animations(self):
-        self.assertGreater(len(sc.ANIMATIONS), 50)
-        self.assertEqual(len(set(sc.ANIMATIONS)), len(sc.ANIMATIONS))
+        self.assertGreater(len(sc.animations()), 50)
+        self.assertEqual(len(set(sc.animations())), len(sc.animations()))
 
     def test_redraws_stay_within_the_budget(self):
         """Ten minutes with the shipped art: draws at most every TICK_MS, and on average well under the panel's

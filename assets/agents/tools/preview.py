@@ -62,9 +62,9 @@ def check(art_):
     scene = sc.Scene(Screen(), art_, seed=1)
     scene.draw(feed(0, []), 0)
     t = 1.0
-    for name in sc.ANIMATIONS:
+    for name, play in sc.animations().items():
         kind = name.removeprefix("react_")
-        gen = getattr(scene, name)(*(["Iris" if kind != "online" else "working"] if name.startswith("react_") else []))
+        gen = play(scene, *(["Iris" if kind != "online" else "working"] if name.startswith("react_") else []))
         for _ in range(400):
             try:
                 next(gen)
@@ -74,7 +74,7 @@ def check(art_):
             scene.canvas.compose()
         else:
             raise SystemExit(f"{name} did not finish")
-    print(f"{len(sc.ANIMATIONS)} acts and reactions play")
+    print(f"{len(sc.animations())} acts and reactions play")
 
 
 def gif(art_, path, seconds, seed):

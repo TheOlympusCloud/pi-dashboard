@@ -16,7 +16,7 @@ Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) 
 
 ### Agents page
 
-A page with `agents` (see the contract) is drawn as a fullscreen animated scene (`agents_scene.py`, art in `assets/agents`): a black-and-white halftone pet at its desk in front of a computer, with one nameplate per agent on the desk.
+A page with `agents` (see the contract) is drawn as a fullscreen animated scene (`agents_scene.py` draws it, `agents_acts.py` holds what the pet does, art in `assets/agents`): a black-and-white halftone pet at its desk in front of a computer, with one nameplate per agent on the desk.
 
 - **Mood:** `working` while any agent works, otherwise `blocked` while any agent is blocked, otherwise `idle`. `working` and `idle` are Multica statuses; any other status (for example `offline` or `error`) counts as blocked. An agent in the art but missing from the feed counts as idle.
 - **Acts:** the pet is never on a loop. A director picks its next act at random for the mood, never one of the last three, with a natural pause in between. While working it types code in bursts (fixing the odd typo), reads the current task, runs tests (sometimes one fails and it fixes it), builds, commits and pushes, reviews diffs, greps, tails logs, deploys, benchmarks, refactors, reads docs, debugs, thinks until a light bulb appears, checks on the team's nameplates, stretches, sneezes, daydreams and takes coffee breaks. While blocked it raises the alarm, frets, pings and retries the agent it waits on, sighs and asks for a hand. While idle it dozes, snores, dreams, mumbles, yawns, hiccups, rolls over, follows a firefly and keeps one eye open.
