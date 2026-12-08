@@ -1090,6 +1090,16 @@ class LabPageTest(unittest.TestCase):
         later = self.page(get, cache, 1000.0 + 15 * 60 + 1)
         self.assertFalse({"health", "summary", "checks", "alerts", "temps", "disks", "pools"} & later.keys())
 
+    def test_a_failing_read_is_retried_on_its_own_period_not_every_poll(self):
+        get, cache = FakePmx(), {}
+        self.page(get, cache, 1000.0)
+        get.data["/api/storage"] = OSError("smartctl timed out")  # slow on the host: don't ask 30 times as often
+        for now in range(1300, 1600, 10):
+            self.page(get, cache, float(now))
+        self.assertEqual(get.paths.count("/api/storage"), 2)  # at 1000, then once at 1300
+        self.page(get, cache, 1600.0)
+        self.assertEqual(get.paths.count("/api/storage"), 3)
+
     def test_a_refused_extra_read_only_loses_its_part_of_the_page(self):
         got = self.page(FakePmx(**{"/api/events?limit=30": PermissionError("GET /api/events: HTTP 403")}))
         self.assertEqual((got["state"], "tasks" in got, len(got["guests"])), ("ok", False, 3))

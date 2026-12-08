@@ -481,14 +481,15 @@ def lab_page(get, cache, now):
     data = {}
     for path, (period, keep, _) in LAB_READS.items():
         hit = cache.get(path)
-        if hit is None or now - hit[0] >= period:
+        if now >= max(hit[0] + period if hit else 0, cache.get(f"retry {path}", 0)):
             try:
                 hit = cache[path] = (now, get(path))
             except Exception:
                 if path in LAB_NEEDED:
                     raise
-                if hit and now - hit[0] > keep:
-                    hit = cache.pop(path) and None
+                cache[f"retry {path}"] = now + period  # a failing read is not asked for more often than a working one
+        if hit and now - hit[0] > keep:
+            hit = cache.pop(path) and None
         data[path] = hit[1] if hit else None
 
     def obj(path):
