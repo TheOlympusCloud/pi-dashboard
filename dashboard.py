@@ -38,9 +38,9 @@ SWIPE_PX = 80  # horizontal travel that turns a press into a page change
 TAP_PX = 30  # a press that travels less than this either way is a tap
 BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
 FB_NAME, TOUCH_NAME = "fb_hx8357d", "stmpe-ts"
-SMALL_FONT, BIG_FONT, TINY_FONT = (
+SMALL_FONT, BIG_FONT, TINY_FONT, HUGE_FONT = (
     f"/usr/share/consolefonts/{n}.psf.gz"
-    for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12", "Uni2-Terminus12x6")
+    for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12", "Uni2-Terminus12x6", "Uni2-TerminusBold32x16")
 )
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "agents")
 MAX_AGENTS, MAX_TITLE, MAX_NAME, MAX_TIME, MAX_RUNS = 32, 200, 40, 1 << 40, 9999
@@ -491,7 +491,7 @@ def main():
     touch_fd = os.open(
         find_dev("/sys/class/input", "event", "device/name", TOUCH_NAME, "/dev/input"), os.O_RDONLY | os.O_NONBLOCK
     )
-    small, big, tiny = (Font(zlib.decompress(_read(f), 31)) for f in (SMALL_FONT, BIG_FONT, TINY_FONT))
+    small, big, tiny, huge = (Font(zlib.decompress(_read(f), 31)) for f in (SMALL_FONT, BIG_FONT, TINY_FONT, HUGE_FONT))
     screen = Screen(W, H, fb, flip)
     try:
         panel = agents_scene.Scene(screen, agents_scene.SceneArt(ART, small, tiny))
@@ -504,7 +504,7 @@ def main():
         printer_page.PrinterPage(*fonts),
         printer_page.SpoolsPage(*fonts),
         lab_page.LabPage(*fonts),
-        mining_page.MiningPage(*fonts),
+        mining_page.MiningPage(*fonts, huge),
     )
     dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H, flip)

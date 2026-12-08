@@ -1,56 +1,8 @@
 {
- "icon-rig": {
-  "file": "icon-rig.pbm",
-  "w": 14,
-  "h": 12,
-  "colour": "ink"
- },
- "icon-gpu": {
-  "file": "icon-gpu.pbm",
-  "w": 16,
-  "h": 12,
-  "colour": "ink"
- },
- "icon-coin": {
-  "file": "icon-coin.pbm",
-  "w": 12,
-  "h": 12,
-  "colour": "ink"
- },
- "icon-block": {
-  "file": "icon-block.pbm",
-  "w": 12,
-  "h": 12,
-  "colour": "ink"
- },
- "icon-payout": {
-  "file": "icon-payout.pbm",
-  "w": 12,
-  "h": 12,
-  "colour": "ink"
- },
- "icon-rig-off": {
-  "file": "icon-rig-off.pbm",
-  "w": 14,
-  "h": 12,
-  "colour": "gold"
- },
- "emblem-mining": {
-  "file": "emblem-mining.pbm",
-  "w": 48,
-  "h": 48,
-  "colour": "ink"
- },
- "emblem-stopped": {
-  "file": "emblem-stopped.pbm",
-  "w": 48,
-  "h": 48,
-  "colour": "gold"
- },
- "emblem-wallet": {
-  "file": "emblem-wallet.pbm",
-  "w": 48,
-  "h": 48,
-  "colour": "gold"
- }
+  "coin": {
+    "file": "coin.pbm",
+    "w": 104,
+    "h": 104,
+    "colour": "gold"
+  }
 }

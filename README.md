@@ -12,7 +12,7 @@ Why no pygame: on this board it needs SDL2 from apt (root) before it can even im
 
 Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 5 pages are shown, in the order the aggregator sends them.
 
-Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three.
+Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three; the Mining page also uses `Uni2-TerminusBold32x16` for its price and hashrate.
 
 ### Agents page
 
@@ -56,15 +56,16 @@ A section the aggregator has no recent data for shows a `no data` marker; until 
 
 ### Mining page
 
-A page with `mining` (see the contract) shows a wallet's rigs on its luckypool.io pool, in its own design, which shares the Lab page's look and reuses its gauges and icons. You scroll through its screens with a swipe up or down. `mining_page.py` draws them with the design's own layout code on the Lab page's `Canvas`, with sprites from `assets/mining` and `assets/lab`; with the design's sample data it gives its mockups pixel for pixel.
+A page with `mining` (see the contract) shows a wallet's rigs on its luckypool.io pool, in its own design: a trading ticker in the dashboard's ink, gold and halftone. You scroll through its screens with a swipe up or down. `mining_page.py` draws them with the design's own layout code on the Lab page's `Canvas`, with the coin sprite from `assets/mining`; with the design's sample data it gives its mockups pixel for pixel.
 
-- **MINING** (overview): ring gauges for the hashrate against its 24 h average, the rigs online and the progress to the payout. A state emblem reads MINING, DEGRADED (a rig late or offline) or STOPPED, with a line naming the rigs to look at. Then the 1 h, 6 h and 24 h averages, accepted shares, the pending, locked and paid balance with their USD value, PRL earned in 24 h, the price, the next payout at the 24 h rate, and the pool's round effort.
-- **HASHRATE**: the wallet's hashrate over a 72 h axis that ends now, with the rig count under it. A gold line marks every stretch with no hashrate.
-- **WORKERS**, 12 rigs a screen: each rig's hashrate against its own average, its GPUs, miner and last share. A rig is late after 20 minutes without a share and offline after 30, as the pool counts it; late and offline rigs come first, in gold. A tap on a rig opens its details (averages, connection times, region, every GPU) over the other half; a tap or a swipe closes them.
-- **EARNINGS**: PRL and blocks earned over 1 h to 72 h, the last 30 block rewards as bars and a table, and the payouts.
-- **POOL**: the pool's and the network's figures, and the PRL price over 72 h.
+- **Every screen** has a tape under its header: the PRL price and its 72 h change, the last block that paid the wallet, the pool's hashrate and round effort, the network's hashrate and difficulty, and the block reward. It moves one character 5 times a second.
+- **MINING** (overview): the coin, gold while rigs mine and grey with NOT MINING when none does; the PRL price with its 72 h change and range and 72 h of 3 h candles; the book: PRL earned in 24 h with its USD value, the pending, locked and paid balance in PRL and USD, the way to the payout and when it comes at the 24 h rate. Along the bottom: the hashrate, its 24 h average, rigs online out of all and the time since the last share.
+- **HASHRATE**: the hashrate now against its 24 h average, the 1 h, 6 h and 24 h averages, and 72 h of 2 h candles with the rig count as bars under them. A slot the pool recorded nothing in has a gold foot. Then the highest, lowest and mean hashrate and the share of the time mining.
+- **WORKERS**, 12 rigs a screen: one row per rig, with its hashrate, the move against its own average, its last share and its hardware. A rig is late after 20 minutes without a share and offline after 30, as the pool counts it; late and offline rigs come first, in gold. A tap on a rig's row opens its details (averages, connection times, miner, region, every GPU) over the right half; a tap or a swipe closes them.
+- **EARNINGS**: PRL, USD and blocks earned over 1 h to 72 h, the balance and the payout, the latest payouts, and the blocks that paid the wallet as bars and a list.
+- **POOL**: the PRL price with 72 h of 2 h candles, then the pool's and the network's figures.
 
-When the pool does not answer, or no longer knows the wallet, the page is one screen saying so. Nothing moves: the ages are worked out again every 10 s on the Pi's clock, and only the lines that changed are repainted.
+When the pool does not answer, or no longer knows the wallet, the page is one screen saying so, and the tape stands still. It also stands still while a rig's details are open. A move repaints only the tape's 16 lines; the rest is drawn again when the data changes and every 10 s to move its ages on (worked out on the Pi's clock), and only the lines that changed are sent.
 
 ### Spools page
 
@@ -260,7 +261,7 @@ With the Agents page (120 s windows, read from a local file, 10 s poll). "All ta
 
 The Lab page, measured on 2026-12-08 with the host's real traffic (14 pulses running): its network screen costs the dashboard 12.1 % of the CPU and the whole Pi 19.5 % (509 lines/s), with the pulses at 5 frames a second; at 10, as the design has it, it took 45 % and 58 %. A screen's data changes with every poll (10 s), and repainting it takes 180-480 ms, 2-5 % more. The other screens do not move between polls.
 
-The Mining page, measured on 2026-12-08 with the real data: a screen takes 60-300 ms of the B+'s CPU to draw (Hashrate 0.9 s, for its chart), and it is drawn again when the pool's data changes (every 60 s) and to move its ages on (every 10 s; every 10 minutes for Hashrate, its time axis's pixel). That is about 2-3 % of the CPU while the Overview, Earnings or Pool screen is shown, less on the others. Nothing moves in between.
+The Mining page in the ticker design, measured on 2026-12-08 with the real data (a separate dashboard on the overview, turned 180° as mounted, 60 s): 11.8 % of the CPU for the dashboard and 21.0 % for the whole Pi, 107 lines/s, 12.4 MB RSS. Almost all of it is the tape: a move takes about 15 ms of the B+'s CPU and sends 16 lines, 5 times a second. A whole screen takes 180-300 ms to draw (the overview 0.7 s the first time, while its glyphs and coin are cached) and is drawn again every 10 s and when the data changes. The rate is `TAPE_HZ` in `mining_page.py`.
 
 The gold details cost the Agents page 1.5 points: with 4 working and 1 blocked, 9.6 % process CPU instead of 8.1 % for the same scene without gold (14.4 % instead of 13.1 % for all tasks, which by then included the aggregator running on the Pi; 120 s each, measured on 2026-12-08).
 
