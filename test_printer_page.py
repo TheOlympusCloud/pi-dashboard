@@ -249,12 +249,27 @@ class SpoolsTest(unittest.TestCase):
             cx, cy = pp.card_spool(i)
             self.assertEqual(px(self.screen, cx - 12, cy + 1), want)
 
-    def test_more_spools_than_cards_end_in_a_count_of_the_rest(self):
-        self.page.draw(pp.parse_spools(spools(pp.CARDS)), 0)
-        cx, cy = pp.card_spool(pp.CARDS - 1)
-        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), INK)  # the last card is a spool
-        self.page.draw(pp.parse_spools(spools(pp.CARDS + 5)), 1)
-        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), PAPER)  # now it says "+6 more"
+    def test_more_spools_than_a_screen_scroll_up_and_down_a_screen_at_a_time(self):
+        sp = pp.parse_spools(spools(pp.CARDS + 5))
+
+        def card(i):  # whether card i shows a spool
+            cx, cy = pp.card_spool(i)
+            return px(self.screen, cx + pp.SPOOL_R - 1, cy) == INK
+
+        self.page.draw(sp, 0)
+        self.assertTrue(card(pp.CARDS - 1))  # the first screen is full
+        self.page.scroll(sp, 1)
+        self.page.draw(sp, 1)
+        self.assertEqual((card(4), card(5)), (True, False))  # the second has the other 5
+        self.page.scroll(sp, 1)  # there is no third
+        self.page.draw(sp, 2)
+        self.assertEqual((card(4), card(5)), (True, False))
+        self.page.scroll(sp, -1)
+        self.page.draw(sp, 3)
+        self.assertTrue(card(5))
+        self.page.scroll(sp, -1)  # nor one before the first
+        self.page.draw(sp, 4)
+        self.assertTrue(card(5))
 
     def test_an_unreachable_spoolman_shows_no_spools(self):
         self.page.draw(pp.parse_spools({"state": "offline"}), 0)
@@ -299,7 +314,7 @@ class SpoolPopupTest(unittest.TestCase):
         self.assertEqual(self.page.draw(self.sp, 1), [(0, d.H)])
         self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), GOLD)  # the details' frame
         self.assertEqual(self.popup_colour(), d.rgb565(0, 255, 0))  # of the third spool
-        self.page.tap(self.sp, 10, 200, 2)  # on the details
+        self.page.tap(self.sp, pp.POPUP[0] + 10, 200, 2)  # on the details
         self.page.draw(self.sp, 2)
         self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
 
@@ -321,14 +336,35 @@ class SpoolPopupTest(unittest.TestCase):
         self.page.draw(pp.Spools("ok", self.sp.spools[:1]), 2)  # gone from Spoolman: the details close
         self.assertEqual(px(self.screen, pp.POPUP[0], pp.POPUP[1]), PAPER)
 
-    def test_taps_beside_the_spools_do_nothing(self):
+    def test_the_details_open_on_the_right_and_scrolling_closes_them(self):
+        self.assertEqual(pp.POPUP[0] + pp.POPUP[2], d.W)
         many = coloured(*["#FF0000"] * (pp.CARDS + 3))
-        for x, y in ((300, 10), pp.card_spool(pp.CARDS - 1)):  # the header, the "+4 more" card
-            self.page.tap(many, x, y, 0)
-            self.assertIsNone(self.page.wake)
+        self.page.tap(many, *pp.card_spool(0), 0)
+        self.page.draw(many, 0)
+        self.assertIsNotNone(self.page.wake)
+        self.page.scroll(many, 1)
+        self.page.draw(many, 1)
+        self.assertIsNone(self.page.wake)
+
+    def test_taps_beside_the_spools_do_nothing(self):
+        self.page.tap(self.sp, 300, 10, 0)  # the header
+        self.assertIsNone(self.page.wake)
         self.page.tap(self.sp, *pp.card_spool(5), 0)  # no sixth spool
         self.page.draw(self.sp, 0)
         self.assertIsNone(self.page.wake)
+
+    def test_the_dashboard_scrolls_the_spools_with_vertical_swipes(self):
+        big, small, tiny = fonts()
+        dash = d.Dashboard(self.screen, big, spools=pp.SpoolsPage(self.screen, big, small, tiny))
+        dash.set_data([("Spools", (), coloured(*["#FF0000"] * (pp.CARDS + 1)))], 0)
+        dash.draw(0)
+        cx, cy = pp.card_spool(1)
+        dash.press((200, 250), (210, 100), 1)  # up: the next screen, one spool on it
+        dash.draw(1)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), PAPER)
+        dash.press((200, 100), (190, 250), 2)  # down: back
+        dash.draw(2)
+        self.assertEqual(px(self.screen, cx + pp.SPOOL_R - 1, cy), INK)
 
     def test_the_dashboard_turns_short_presses_into_taps_and_swiping_away_closes_the_details(self):
         big, small, tiny = fonts()

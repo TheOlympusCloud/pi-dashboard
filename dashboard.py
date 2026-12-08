@@ -293,12 +293,16 @@ class Dashboard:
         self.failing = True
 
     def press(self, start, end, now):
-        """A press from start to end: a swipe changes the page; a tap on the Spools page opens or closes a spool's
-        details. Any other press does nothing."""
+        """A press from start to end: a sideways swipe changes the page; on the Spools page, an upward or downward
+        swipe scrolls its spools and a tap opens or closes a spool's details. Any other press does nothing."""
         dx, dy = end[0] - start[0], end[1] - start[1]
+        sp = self.spools()
         if abs(dx) < TAP_PX and abs(dy) < TAP_PX:
-            if (sp := self.spools()) is not None:
+            if sp is not None:
                 self.spools_view.tap(sp, *end, now)
+        elif abs(dy) > abs(dx):
+            if sp is not None and abs(dy) >= SWIPE_PX:
+                self.spools_view.scroll(sp, 1 if dy < 0 else -1)  # swiping up brings the next spools up
         else:
             self.swipe(start, end)
 

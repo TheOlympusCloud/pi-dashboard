@@ -44,7 +44,7 @@ Spool = collections.namedtuple(
     defaults=(None,) * 7 + ("", None),
 )
 GRID_Y, CARD_W, CARD_H, COLS, CARDS, CARD_BAR = 24, 120, 49, 4, 24, 76  # the Spools page: 4 x 6 cards
-POPUP = (0, GRID_Y, 2 * CARD_W, H - GRID_Y)  # a spool's details, over the left half of the cards
+POPUP = (2 * CARD_W, GRID_Y, 2 * CARD_W, H - GRID_Y)  # a spool's details, over the right half of the cards
 POPUP_SPOOL = (POPUP[0] + 12 + SPOOL_R, POPUP[1] + 12 + SPOOL_R)
 POPUP_S = 30  # seconds a spool's details stay open
 MAX_SPOOLS = 100
@@ -148,9 +148,13 @@ def card_bar(i):
     return x + 38, y + 45
 
 
-def _cards(sp):
-    """The spools that get a card; with more than fit, the last card counts the rest instead."""
-    return sp.spools[: CARDS - 1] if len(sp.spools) > CARDS else sp.spools
+def _screens(sp):
+    return max(1, -(-len(sp.spools) // CARDS))
+
+
+def _cards(sp, top):
+    """The spools on screen top (0 the first) of the page: CARDS a screen."""
+    return sp.spools[top * CARDS : (top + 1) * CARDS]
 
 
 def _date(t):
@@ -351,17 +355,23 @@ class PrinterPage(_Page):
 
 
 class SpoolsPage(_Page):
-    """draw(spools, now) paints the page when what it shows changed and returns the flushed band. tap(spools, x, y,
-    now) on a spool's card opens its details over the left half for POPUP_S seconds; on the details, or beside the
-    cards, it closes them. wake is when open details close, else None."""
+    """draw(spools, now) paints the page when what it shows changed and returns the flushed band. The spools come
+    CARDS a screen: scroll(spools, step) moves step screens down (up when negative), within the first and the last.
+    tap(spools, x, y, now) on a spool's card opens its details over the right half for POPUP_S seconds; on the
+    details, or beside the cards, it closes them. wake is when open details close, else None."""
 
     def reset(self):
-        self.drawn, self.chosen, self.until, self.wake = {}, None, 0, None
+        self.drawn, self.chosen, self.until, self.wake, self.top = {}, None, 0, None, 0
+
+    def scroll(self, sp, step):
+        top = min(max(self.top + step, 0), _screens(sp) - 1)
+        if top != self.top:
+            self.top, self.chosen = top, None
 
     def tap(self, sp, x, y, now):
-        cards = _cards(sp)
+        cards = _cards(sp, self.top)
         i = (y - GRID_Y) // CARD_H * COLS + x // CARD_W if y >= GRID_Y else -1
-        if self.chosen and x < POPUP[0] + POPUP[2] or not 0 <= i < len(cards):
+        if self.chosen and x >= POPUP[0] or not 0 <= i < len(cards):
             self.chosen = None
         else:
             self.chosen, self.until = (cards[i].id, i), now + POPUP_S
@@ -371,7 +381,7 @@ class SpoolsPage(_Page):
         once it is gone or POPUP_S seconds have passed."""
         if self.chosen and now < self.until:
             sid, i = self.chosen
-            cards = _cards(sp)
+            cards = _cards(sp, self.top)
             one = next((c for c in cards if c.id == sid), None) if sid is not None else dict(enumerate(cards)).get(i)
             if one:
                 return one
@@ -379,23 +389,26 @@ class SpoolsPage(_Page):
         return None
 
     def draw(self, sp, now):
+        self.top = min(self.top, _screens(sp) - 1)  # the list may have shrunk
         opened = self._open(sp, now)
         self.wake = self.until if opened else None
-        if self.drawn.get("page") == (sp, opened):
+        if self.drawn.get("page") == (sp, opened, self.top):
             return []
-        self.drawn["page"] = (sp, opened)
+        self.drawn["page"] = (sp, opened, self.top)
         s, ink, paper, f, t = self.s, self.ink, self.paper, self.small, self.tiny
         s.fill(0, 0, W, H, paper)
         ok = sp.state == "ok"
         self._badge(8, 4, "SPOOLS", f, self.gold if ok else ink)
         kg = sum(one.grams or 0 for one in sp.spools) / 1000
         s.text(72, 5, f"{len(sp.spools)} spools, {kg:.1f} kg left" if ok else "no answer from Spoolman", f, ink, paper)
+        if (n := _screens(sp)) > 1:  # where this screen is, and which way there are more
+            where = ("▲" if self.top else " ") + f"{self.top + 1}/{n}" + ("▼" if self.top < n - 1 else " ")
+            s.text(W - 8 - len(where) * f.w, 5, where, f, self.gold, paper)
         self._dots(0, GRID_Y - 2, W, 1)
         for x in range(CARD_W, W, CARD_W):
             for y in range(GRID_Y + 2, H - 2, 2):
                 s.fill(x, y, 1, 1, ink)
-        more = len(sp.spools) - CARDS + 1 if len(sp.spools) > CARDS else 0
-        for i, one in enumerate(sp.spools[: CARDS - 1 if more else CARDS]):
+        for i, one in enumerate(_cards(sp, self.top)):
             x, y = _card(i)
             self._spool(*card_spool(i), one.color, one.grams != 0)
             s.text(x + 38, y + 3, "?" if one.grams is None else f"{one.grams} g", f, ink, paper)
@@ -405,9 +418,6 @@ class SpoolsPage(_Page):
             self._dots(bx, by, CARD_BAR, 2)
             if one.grams and one.initial:
                 s.fill(bx, by, CARD_BAR * min(one.grams, one.initial) // one.initial, 2, self.gold)
-        if more:
-            x, y = _card(CARDS - 1)
-            s.text(x + 38, y + 16, f"+{more} more", f, ink, paper)
         if opened:
             self._details(opened)
         s.flush(0, H)
