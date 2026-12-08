@@ -356,7 +356,10 @@ class AgentsContractTest(unittest.TestCase):
         raw |= {"last": "X-9" * 30, "last_title": "u" * 500, "last_at": 1e30}
         ((_, _, (agent,)),) = d.normalise({"pages": [{"title": "Agents", "agents": [raw]}]})
         self.assertEqual((agent.since, agent.done, agent.failed, agent.queued), (12, 3, 0, 0))
-        self.assertEqual((len(agent.last), len(agent.last_title), agent.last_at), (40, d.MAX_TITLE, d.MAX_COUNT))
+        self.assertEqual((len(agent.last), len(agent.last_title), agent.last_at), (40, d.MAX_TITLE, d.MAX_TIME))
+        raw = {"name": "Iris", "done": 3e7, "failed": "1e9", "queued": 10**12}
+        ((_, _, (agent,)),) = d.normalise({"pages": [{"title": "Agents", "agents": [raw]}]})
+        self.assertEqual((agent.done, agent.failed, agent.queued), (d.MAX_RUNS,) * 3)
         self.assertEqual(agent.name, "Iris")
 
     def test_bad_agents_are_rejected(self):

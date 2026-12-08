@@ -62,6 +62,31 @@ def page(run=None, cache=None, now=NOW):
     return a.agents_page(run or FakeMultica(), {} if cache is None else cache, now, MIDNIGHT)
 
 
+class PagedMultica(FakeMultica):
+    """An agent with 450 runs since midnight, served in pages of 200 with a --before cursor, like the CLI."""
+
+    RUNS = [
+        {
+            "status": "completed",
+            "created_at": f"2026-12-07T14:{k // 60:02d}:{k % 60:02d}Z",
+            "completed_at": "2026-12-07T14:59:00Z",
+        }
+        for k in range(450)
+    ][::-1]
+
+    def __call__(self, *args):
+        if args[:2] == ("agent", "list"):
+            self.calls.append(args)
+            return [{"id": "busy", "name": "Busy", "status": "idle"}]
+        if args[:2] == ("agent", "tasks"):
+            self.calls.append(args)
+            start = int(args[args.index("--before") + 1]) if "--before" in args else 0
+            page = a.Page(self.RUNS[start : start + int(args[args.index("--limit") + 1])])
+            page.cursor = str(start + len(page)) if start + len(page) < len(self.RUNS) else None
+            return page
+        return super().__call__(*args)
+
+
 class AgentsPageTest(unittest.TestCase):
     def test_only_names_states_issues_times_and_counts_leave(self):
         got = page()
@@ -89,6 +114,12 @@ class AgentsPageTest(unittest.TestCase):
                 ],
             },
         )
+
+    def test_counts_cover_the_whole_day_page_by_page(self):
+        run = PagedMultica()
+        (busy,) = page(run)["agents"]
+        self.assertEqual(busy["done"], 450)
+        self.assertEqual([c for c in run.calls if c[:2] == ("agent", "tasks")][-1][-2:], ("--before", "400"))
 
     def test_issues_are_looked_up_once_and_refreshed_after_ten_minutes(self):
         run, cache = FakeMultica(), {}
@@ -144,6 +175,11 @@ class CliTest(unittest.TestCase):
     def test_runs_the_cli_with_json_output(self):
         echo = [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"]
         self.assertEqual(a.multica(echo, "agent", "list"), ["agent", "list", "--output", "json"])
+
+    def test_keeps_the_cursor_for_the_next_page(self):
+        cli = 'import sys; print("[1, 2]"); print(\'More runs available; use --before "2026-12-07T00:29:16Z|ab" to fetch\', file=sys.stderr)'
+        got = a.multica([sys.executable, "-c", cli], "agent", "tasks")
+        self.assertEqual((got, got.cursor), ([1, 2], "2026-12-07T00:29:16Z|ab"))
 
 
 class ServerTest(unittest.TestCase):

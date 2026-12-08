@@ -14,6 +14,7 @@ import datetime
 import http.server
 import json
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -21,13 +22,25 @@ import time
 
 MAX_TITLE = 200
 ISSUE_TTL = 600  # seconds an issue's identifier and title are reused before they are read again
+RUNS_PAGE, RUNS_PAGES = 200, 5  # the CLI's largest page; a day of up to 1000 runs per agent is counted
 STALE_POLLS = 3  # failed polls in a row after which the last known agents are served as unknown
 
 
+class Page(list):
+    """A list from the CLI; cursor is the --before value of the next page, None on the last one."""
+
+    cursor = None
+
+
 def multica(cmd, *args):
-    """Runs one CLI read and returns its parsed JSON output."""
-    out = subprocess.run([*cmd, *args, "--output", "json"], capture_output=True, timeout=30, check=True).stdout
-    return json.loads(out)
+    """Runs one CLI read and returns its parsed JSON output (a Page for lists)."""
+    done = subprocess.run([*cmd, *args, "--output", "json"], capture_output=True, timeout=30, check=True)
+    out = json.loads(done.stdout)
+    if isinstance(out, list):
+        out = Page(out)
+        more = re.search(rb'--before "([^"]+)"', done.stderr)  # "More runs available; use --before ..."
+        out.cursor = more.group(1).decode() if more else None
+    return out
 
 
 def epoch(stamp):
@@ -50,12 +63,24 @@ def agents_page(run, cache, now, midnight):
             hit = cache[issue_id] = (now, str(got["identifier"]), str(got["title"])[:MAX_TITLE])
         return hit[1:]
 
+    def runs(agent_id):
+        """The agent's runs, newest first, back past midnight (or RUNS_PAGES pages)."""
+        tasks, before = [], ()
+        for _ in range(RUNS_PAGES):
+            page = run("agent", "tasks", agent_id, "--limit", str(RUNS_PAGE), *before)
+            tasks += page
+            cursor = getattr(page, "cursor", None)
+            if not cursor or not page or epoch(page[-1].get("created_at")) < midnight:
+                break
+            before = ("--before", cursor)
+        return tasks
+
     agents = []
     for agent in run("agent", "list"):
         if agent.get("archived_at"):
             continue
         out = {"name": str(agent["name"]), "status": str(agent["status"])}
-        tasks = run("agent", "tasks", agent["id"], "--limit", "50")
+        tasks = runs(agent["id"])
         running = [t for t in tasks if t.get("status") == "running" and t.get("issue_id")]  # chat runs have none
         if out["status"] == "working" and running:
             current = max(running, key=lambda t: epoch(t.get("started_at")))

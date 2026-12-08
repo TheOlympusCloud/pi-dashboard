@@ -365,9 +365,6 @@ def react_offline(s, _):
     s._set_mood("blocked")
 
 
-# acts per mood: (weight, method)
-
-
 # --- reading the real feed ------------------------------------------------------------------------------------------
 
 
@@ -778,7 +775,6 @@ PLANE = big(art("##        ", ".####     ", " .######  ", ".####     ", "##     
 TROPHY = big(
     art("#########", "#.......#", " #.....# ", "  #...#  ", "   ###   ", "    #    ", "   ###   ", "  #####  ")
 )
-BALLOON = big(art(" ### ", "#...#", "#...#", "#...#", " #.# ", "  #  ", "  #  ", " #   ", "  #  ", "   # "))
 NIGHTCAP = big(
     art(
         "               ##",
@@ -1168,8 +1164,23 @@ def trophy_for(s, name):
     drop(s, "trophy")
 
 
-def balloon_from(s, x, y):
-    for k in range(14):
-        prop(s, "balloon", BALLOON, x + (2 if k % 4 < 2 else -2), y - k * 8)
-        yield 120
-    drop(s, "balloon")
+@reaction("failed")
+def react_failed(s, name):
+    """An agent's run ended in failure: no cheering; a cross on the monitor, a slump, a sweat drop."""
+    issue = next((e[3] for e in reversed(s.log) if e[1] == name and e[2] == "x"), "")
+    dx, dy = s.towards(name)
+    s.look("round", dx=dx, dy=dy)
+    s.move(0, 4)
+    for shake in (-3, 3, -3, 0):
+        s._plate(name, dx=shake)
+        yield 70
+    s.canvas.put("icon", BIG["cross"], *ICON_AT["check"], 6)
+    s.screen([name.upper()[:13], issue[:13], "", "", "   FAILED"])
+    s.say(f"{name}'s run failed" + (f" ({issue})" if issue else ""), 2400)
+    s.fx("drop", s.rise("drop", FX["drop"], 90, 62, steps=8, dy=3, wobble=0, ms=150))
+    yield 1800
+    s.canvas.drop("icon")
+    s.move(0, 0)
+    s.look(lid=0.4)
+    yield 600
+    s.look(lid=0.0)

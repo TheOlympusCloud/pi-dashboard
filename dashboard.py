@@ -33,7 +33,7 @@ SMALL_FONT, BIG_FONT, TINY_FONT = (
     for n in ("Uni2-TerminusBold16", "Uni2-TerminusBold24x12", "Uni2-Terminus12x6")
 )
 ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "agents")
-MAX_AGENTS, MAX_TITLE, MAX_NAME, MAX_COUNT = 32, 200, 40, 1 << 40
+MAX_AGENTS, MAX_TITLE, MAX_NAME, MAX_TIME, MAX_RUNS = 32, 200, 40, 1 << 40, 9999
 # Adafruit's X11 matrix for the 3.5" resistive PiTFT at rotate=90: raw y -> x, raw x -> inverted y.
 TOUCH_CAL = "108,3850,3968,217,1"
 
@@ -160,10 +160,11 @@ def fetch(url, timeout, limit=1 << 16):
     return parse_http(raw)
 
 
-def _count(v):
-    """A whole number from the feed (count or Unix time): 0 when missing or not a number, never negative or huge."""
+def _count(v, top):
+    """A whole number from the feed (a count or a Unix time): 0 when missing or not a number, never below 0 or
+    above top, so a broken feed cannot make the Pi build huge strings."""
     try:
-        return min(max(int(float(v)), 0), MAX_COUNT)
+        return min(max(int(float(v)), 0), top)
     except (TypeError, ValueError, OverflowError):
         return 0
 
@@ -191,10 +192,11 @@ def normalise(doc):
                 agents_scene.Agent(
                     *(str(a.get(k, ""))[:MAX_NAME] for k in ("name", "status", "issue")),
                     str(a.get("title", ""))[:MAX_TITLE],
-                    *(_count(a.get(k)) for k in ("since", "done", "failed", "queued")),
+                    _count(a.get("since"), MAX_TIME),
+                    *(_count(a.get(k), MAX_RUNS) for k in ("done", "failed", "queued")),
                     str(a.get("last", ""))[:MAX_NAME],
                     str(a.get("last_title", ""))[:MAX_TITLE],
-                    _count(a.get("last_at")),
+                    _count(a.get("last_at"), MAX_TIME),
                 )
                 for a in p["agents"][:MAX_AGENTS]
             )

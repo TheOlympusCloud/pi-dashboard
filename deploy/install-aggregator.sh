@@ -10,6 +10,9 @@ host=${1:?usage: deploy/install-aggregator.sh user@server [server-url workspace-
 url=${2:-}
 workspace=${3:-}
 pi=${4:-}
+for value in "$host" "$url" "$workspace" "$pi"; do  # grep checks line by line: refuse values with line breaks
+  [ "$(printf '%s' "$value" | wc -l)" -eq 0 ] || { echo "a line break in: $value" >&2; exit 2; }
+done
 printf '%s' "${host#*@}" | grep -Eq '^[A-Za-z0-9.-]+$' || { echo "not a host name: $host" >&2; exit 2; }
 if [ -n "$url" ]; then  # they end up in a remote sed: accept URL and ID characters only
   printf '%s' "$url" | grep -Eq '^https?://[A-Za-z0-9.:/_-]+$' || { echo "not a server URL: $url" >&2; exit 2; }
@@ -33,7 +36,8 @@ ssh -t "$host" '
   set -eu
   if [ ! -s ~/.config/pi-dashboard/multica.env ]; then
     install -d -m 700 ~/.config/pi-dashboard
-    printf "Multica token (mul_...): "; stty -echo; read -r t; stty echo; echo
+    printf "Multica token (mul_...): "; stty -echo; read -r t || true; stty echo; echo
+    [ -n "$t" ] || { echo "no token given; run the installer again" >&2; exit 1; }
     (umask 077; printf "MULTICA_TOKEN=%s\n" "$t" > ~/.config/pi-dashboard/multica.env)
   fi'
 ssh "$host" '

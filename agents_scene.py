@@ -442,7 +442,7 @@ class Scene:
         names = [a.name for a in agents][:MAX_PLATES]
         if names != self.names:
             self._layout_plates(names)
-        old, self.status, self.info = self.status, {}, {a.name: a for a in agents}
+        old, old_info, self.status, self.info = self.status, self.info, {}, {a.name: a for a in agents}
         for a in agents:
             self.status[a.name] = (MOOD.get(a.status, "blocked"), a.issue, a.title)
         states = {st for st, _, _ in self.status.values()}
@@ -452,8 +452,10 @@ class Scene:
         ]
         for name in self.names:
             self._plate(name)
-        if not offline and not self.log:  # start the log from what the agents finished last
-            self.log = sorted((a.last_at, a.name, "+", a.last) for a in agents if a.last_at)[-LOG_LEN:]
+        if not offline and not self.log:  # start the log from what the agents finished today
+            now = time.localtime(self.clock())
+            midnight = self.clock() - now.tm_hour * 3600 - now.tm_min * 60 - now.tm_sec
+            self.log = sorted((a.last_at, a.name, "+", a.last) for a in agents if a.last_at >= midnight)[-LOG_LEN:]
         was_online, self.had_data = self.had_data, not offline
         goal, self.goal = self.goal, mood  # the mood once queued reactions have played
         if first:
@@ -474,8 +476,10 @@ class Scene:
                 if state != was[0] or (state == "working" and issue != was[1]):
                     kind = {"working": "started", "blocked": "blocked"}.get(state)
                     kind = kind or ("unblocked" if was[0] == "blocked" else "finished")
+                    if kind == "finished" and name in old_info and self.info[name].failed > old_info[name].failed:
+                        kind = "failed"  # the run ended, but in failure
                     events.append((kind, name))
-                    mark = {"started": ">", "blocked": "!", "unblocked": "~", "finished": "+"}[kind]
+                    mark = {"started": ">", "blocked": "!", "unblocked": "~", "finished": "+", "failed": "x"}[kind]
                     self.note(name, mark, issue if kind == "started" else was[1])
                     if kind == "blocked":
                         self.stuck_at[name] = self.clock()
@@ -830,8 +834,11 @@ def plant(leaves):
 
 
 def hhmm(t):
-    """Unix seconds -> local "21:20"."""
-    return time.strftime("%H:%M", time.localtime(t))
+    """Unix seconds -> local "21:20"; "--:--" for a time the platform cannot convert."""
+    try:
+        return time.strftime("%H:%M", time.localtime(t))
+    except (OverflowError, OSError, ValueError):
+        return "--:--"
 
 
 def took(seconds):

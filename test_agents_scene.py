@@ -373,13 +373,30 @@ class SceneTest(unittest.TestCase):
         self.assertIn(["longest run:", "ATLAS", "OLY-9", "2h05"], shown)
         self.assertIn(["waiting:", "ATLAS       2"], shown)
 
+    def test_a_failed_run_is_not_celebrated(self):
+        now = 1_800_000_000
+        scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: now)
+        scene.draw((sc.Agent("Iris", "working", "OLY-7", "x"), sc.Agent("Atlas", "working", "OLY-8", "y")), 0)
+        scene.draw((sc.Agent("Iris", "idle", failed=1), sc.Agent("Atlas", "idle", done=1)), 1)
+        self.assertEqual(scene.act, "react_failed")  # playing; the finish waits behind it
+        self.assertEqual([k for k, _ in scene.events if k in ("failed", "finished")], ["finished"])
+        self.assertEqual(scene.log[-2:], [(now, "Iris", "x", "OLY-7"), (now, "Atlas", "+", "OLY-8")])
+        said = []
+        scene.say = lambda text, *a, **k: said.append(text)
+        for _ in sc.animations()["react_failed"](scene, "Iris"):
+            pass
+        self.assertTrue(said and not any("nice" in t for t in said))
+        self.assertNotIn("prop:trophy", scene.canvas.layers)
+
     def test_the_log_starts_from_what_was_finished_and_grows_with_the_feed(self):
         now = 1_800_000_000
         scene = sc.Scene(Screen(), self.art, seed=1, clock=lambda: now)
-        scene.draw((sc.Agent("Iris", "idle", last="OLY-5", last_at=now - 60), sc.Agent("Atlas", "idle")), 0)
-        self.assertEqual(scene.log, [(now - 60, "Iris", "+", "OLY-5")])
+        weeks_ago = sc.Agent("Talos", "idle", last="OLY-1", last_at=now - 30 * 86400)
+        scene.draw((sc.Agent("Iris", "idle", last="OLY-5", last_at=now - 60), sc.Agent("Atlas", "idle"), weeks_ago), 0)
+        self.assertEqual(scene.log, [(now - 60, "Iris", "+", "OLY-5")])  # only today's finishes
         scene.draw((sc.Agent("Iris", "working", "OLY-6", "x"), sc.Agent("Atlas", "error")), 1)
         self.assertEqual(scene.log[1:], [(now, "Iris", ">", "OLY-6"), (now, "Atlas", "!", "")])
+        self.assertEqual(sc.hhmm(1 << 62), "--:--")
 
     def test_every_act_and_reaction_plays_to_the_end(self):
         self.scene.draw(feed(Iris="working"), 0)
