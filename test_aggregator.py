@@ -614,6 +614,8 @@ class CameraTest(unittest.TestCase):
         self.assertEqual(len(frame), w * h * 2)  # RGB565, as the screen takes it
         for x, want in ((20, (255, 0, 0)), (w - 20, (0, 0, 255))):
             self.assertTrue(all(abs(c - e) <= 24 for c, e in zip(rgb_at(frame, x, h // 2), want)), (x, want))
+        with self.assertRaises(OSError):  # JPEG only: a WebP would kill the aggregator on the B+
+            a.colour_frame(WEBP)
 
     def test_frames_are_grabbed_only_when_asked_and_served_only_while_fresh(self):
         srv = FakeMoonrakerServer(jpeg())

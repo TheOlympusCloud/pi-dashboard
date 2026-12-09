@@ -912,7 +912,7 @@ def colour_frame(jpeg, size=CAMERA):
     its lines to the screen as they are."""
     from PIL import Image  # only the camera and the Music page's cover need Pillow
 
-    img = Image.open(io.BytesIO(jpeg))
+    img = Image.open(io.BytesIO(jpeg), formats=("JPEG",))  # never WebP: see cover_frame
     if img.width * img.height > 4096 * 4096:
         raise ValueError(f"snapshot of {img.width}x{img.height} is too large")
     img.draft("RGB", size)  # libjpeg decodes at 1/2, 1/4 or 1/8 of the size: a quarter of the full decode's CPU
