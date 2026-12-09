@@ -58,6 +58,8 @@ if ! "$venv/bin/python" -c 'import PIL, sys; sys.exit(PIL.__version__ != "13.0.0
   "$venv/bin/python" -m pip install -q --only-binary=:all: pillow==13.0.0 \
     || echo "note: Pillow could not be installed, so the Printer page has no camera"
 fi
+"$venv/bin/python" -c 'import sys; from PIL import features; sys.exit(not features.check("webp"))' 2>/dev/null \
+  || echo "note: this Pillow cannot read WebP, so WebP covers show the record; on the Pi, sudo sh pi-setup.sh fixes it"
 loginctl enable-linger "$USER" 2>/dev/null || echo "note: lingering is off for $USER, so the service starts only at login"
 systemctl --user daemon-reload
 systemctl --user enable pi-dashboard-aggregator >/dev/null

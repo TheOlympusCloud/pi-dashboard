@@ -234,7 +234,7 @@ Installed on the Pi, by `deploy/install-aggregator.sh`:
 
 | What | Version | Where | Reinstall |
 |---|---|---|---|
-| Pillow | 13.0.0, piwheels' wheel `pillow-13.0.0-cp313-cp313-linux_armv6l.whl`; it uses the system's libraries, all already on Raspberry Pi OS (libjpeg62-turbo 2.1.5 for the JPEG) | `~/pi-dashboard/venv`, a venv of the system's Python 3.13, made with `python3 -m venv` | `ssh admin@<pi-address> rm -rf ~/pi-dashboard/venv`, then `deploy/install-aggregator.sh admin@<pi-address>` (about a minute for Pillow) |
+| Pillow | 13.0.0, piwheels' wheel `pillow-13.0.0-cp313-cp313-linux_armv6l.whl`; it uses the system's libraries, all already on Raspberry Pi OS (libjpeg62-turbo 2.1.5 for the JPEG) except libwebpmux3 and libwebpdemux2 for WebP, which `deploy/pi-setup.sh` installs | `~/pi-dashboard/venv`, a venv of the system's Python 3.13, made with `python3 -m venv` | `ssh admin@<pi-address> rm -rf ~/pi-dashboard/venv`, then `deploy/install-aggregator.sh admin@<pi-address>` (about a minute for Pillow) |
 
 ### Spools
 
@@ -250,7 +250,7 @@ With `AGG_MUSIC_URL` set to the music bridge on hades (`AGG_MUSIC_URL=http://had
 
 It reads the bridge's `GET /now` every `AGG_MUSIC_POLL` seconds (10), and at once each time the Pi asks for `music.json`, so it reads every 2 s while the page is shown. Of the answer it serves only the fields in the contract, each built by hand (emoji the fonts lack dropped, spaces collapsed, texts cut at 200 characters). One failed read keeps the page; the second in a row serves hades as offline. The page names the computer after the URL's host (`hades.local` shows as `hades`).
 
-When the track's picture changes, the aggregator fetches it once (`GET /cover`, 8 MB at most), scales it to fill 200x200, cuts it at the centre, dithers each channel to three levels with the house pattern in the screen's phase and packs it as RGB565. That needs Pillow, like the camera; without it the page shows the record. On the B+ it takes about 160 ms for a 640x640 JPEG, once per track. A picture that fails to load shows the record and is tried again at the next read.
+When the track's picture changes, the aggregator fetches it once (`GET /cover`, 8 MB at most), scales it to fill 200x200, cuts it at the centre, dithers each channel to three levels with the house pattern in the screen's phase and packs it as RGB565. That needs Pillow, like the camera; without it the page shows the record. A WebP picture also needs libwebpmux3 and libwebpdemux2 on the Pi ("Pi changes"), and the installer says when its Pillow cannot read WebP. On the B+ it takes about 160 ms for a 640x640 JPEG, once per track. A picture that fails to load shows the record and is tried again at the next read.
 
 The Pi's commands go on to the bridge as they come (`POST /previous`, `/play-pause`, `/next`, `/seek?to=<s>`, with the token), and the bridge's answer, once the player shows the change (half a second at most), is the page the Pi gets back. These are the only requests the aggregator sends that change anything anywhere. The aggregator does not ask the Pi for a login: on the Pi it listens on 127.0.0.1 only, but an aggregator on a lab server that listens on the network lets anyone who reaches its port press the Music page's buttons.
 
@@ -277,6 +277,7 @@ Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 | `loginctl enable-linger admin` | the dashboard user service starts at boot | `loginctl disable-linger admin` |
 | Disable `rpcbind.socket`, `rpcbind.service`, `nfs-blkmap.service` | NFS isn't used; rpcbind listens on port 111 | `systemctl enable --now` the same units |
 | Create `/etc/cloud/cloud-init.disabled` | cloud-init only matters on first boot and costs ~40 s of every boot | delete the file |
+| Install `libwebpmux3` and `libwebpdemux2` (apt) | piwheels' Pillow needs them to read WebP, the picture format many players give for a track; without them such a track shows the record | `sudo apt-get remove libwebpmux3 libwebpdemux2` |
 
 ## hades changes
 
@@ -343,7 +344,7 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 ## Development
 
 ```sh
-python3 -m unittest        # tests, standard library only; the camera and Music cover tests need Pillow and are skipped without it
+python3 -m unittest        # tests, standard library only; the camera and Music cover tests need Pillow and are skipped without it; the WebP cover test fails on a Pillow without WebP
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
 python3 assets/agents/tools/preview.py --check      # needs the Pi's console fonts, see --fonts

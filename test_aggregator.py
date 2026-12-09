@@ -1406,6 +1406,13 @@ class CoverFrameTest(unittest.TestCase):
         with self.assertRaises(OSError):
             a.cover_frame(b"not a picture")
 
+    def test_a_webp_picture_gives_the_same_cover_as_a_png(self):
+        from PIL import Image
+
+        out = io.BytesIO()  # players often give WebP; piwheels' Pillow reads it only with libwebpmux3/libwebpdemux2
+        Image.new("RGB", (40, 40), (0, 255, 0)).save(out, "WEBP", lossless=True)
+        self.assertEqual(a.cover_frame(out.getvalue()), a.cover_frame(png((0, 255, 0))))
+
 
 class MusicTest(unittest.TestCase):
     def music(self, bridge, covers=True):
