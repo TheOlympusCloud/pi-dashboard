@@ -1334,6 +1334,11 @@ NOW_PLAYING = {
 }
 
 
+WEBP = bytes.fromhex(  # 40x40 green, lossless, made by Pillow
+    "5249464622000000574542505650384c150000002f27c0090007d0ff88fe078084f0ffbc1ad1ffd40000"
+)
+
+
 def png(colour=(128, 128, 128), size=(40, 40)):
     from PIL import Image
 
@@ -1406,12 +1411,9 @@ class CoverFrameTest(unittest.TestCase):
         with self.assertRaises(OSError):
             a.cover_frame(b"not a picture")
 
-    def test_a_webp_picture_gives_the_same_cover_as_a_png(self):
-        from PIL import Image
-
-        out = io.BytesIO()  # players often give WebP; piwheels' Pillow reads it only with libwebpmux3/libwebpdemux2
-        Image.new("RGB", (40, 40), (0, 255, 0)).save(out, "WEBP", lossless=True)
-        self.assertEqual(a.cover_frame(out.getvalue()), a.cover_frame(png((0, 255, 0))))
+    def test_a_webp_picture_is_refused_unread(self):
+        with self.assertRaises(OSError):  # a Pillow that reads WebP here still must not: on the B+ it dies with SIGILL
+            a.cover_frame(WEBP)
 
 
 class MusicTest(unittest.TestCase):

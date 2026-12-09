@@ -959,7 +959,8 @@ def cover_frame(data, size=COVER, y0=COVER_Y):
     each channel dithered on its own to three levels with the house pattern, in the screen's phase (README: Music)."""
     from PIL import Image, ImageChops, ImageOps
 
-    img = Image.open(io.BytesIO(data))
+    # never WebP: Raspbian's libwebp needs a newer CPU than the Pi B+'s and kills the process (SIGILL)
+    img = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "GIF"))
     if img.width * img.height > 4096 * 4096:
         raise ValueError(f"cover of {img.width}x{img.height} is too large")
     img.draft("RGB", size)  # a JPEG decodes at the smallest 1/2^n that still fills size

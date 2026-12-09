@@ -19,8 +19,4 @@ loginctl enable-linger "$user"
 systemctl disable --now rpcbind.socket rpcbind.service nfs-blkmap.service
 touch /etc/cloud/cloud-init.disabled
 
-# 5. The two libraries piwheels' Pillow lacks for WebP, the picture format many players give the Music page.
-apt-get update
-apt-get install -y --no-install-recommends libwebpmux3 libwebpdemux2
-
 echo "Done. Reboot to apply the console change: sudo reboot"
