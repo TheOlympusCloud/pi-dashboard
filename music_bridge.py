@@ -3,7 +3,7 @@
 
 It runs on the computer that plays (hades), as a user service (deploy/music-bridge.nix). It reads the MPRIS media
 players on the user's session bus through systemd's busctl, and passes on four commands to the player it shows; it
-does nothing else. Standard library only.
+does nothing else. Standard library, plus Pillow when there is one, to send WebP pictures as JPEG.
 
 Every request needs the token in MUSIC_BRIDGE_TOKEN_FILE (~/.config/music-bridge/token unless set) as a Bearer; the
 file is made, mode 600, on the first start. MUSIC_BRIDGE_LISTEN is the address and port (0.0.0.0:8765).
@@ -11,7 +11,8 @@ file is made, mode 600, on the first start. MUSIC_BRIDGE_LISTEN is the address a
 GET /now      what plays: {"state": "playing" | "paused" | "stopped", "player", "title", "artist", "album",
               "length", "position" (seconds, null when unknown), "cover" (an id that changes with the picture, or
               null), "can_previous", "can_next", "can_seek"}
-GET /cover    the picture of what plays, as the player gives it (a JPEG, PNG, GIF or WebP), 404 without one
+GET /cover    the picture of what plays, as the player gives it (a JPEG, PNG or GIF; a WebP goes out as a JPEG when
+              Pillow is there, since the Pi B+ cannot decode WebP), 404 without one
 POST /previous, /play-pause, /next, /seek?to=<seconds>   the command to the shown player, then answers as GET /now;
               409 when nothing is loaded
 """
@@ -19,6 +20,8 @@ POST /previous, /play-pause, /next, /seek?to=<seconds>   the command to the show
 import hashlib
 import hmac
 import http.server
+import importlib.util
+import io
 import json
 import math
 import os
@@ -49,6 +52,20 @@ def busctl(*args, wait=3):
 
 def _picture(data):
     return data.startswith(IMAGES) or data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+def _jpeg(webp):
+    """A WebP picture -> the same picture as a JPEG, which the Pi can decode; as it is without Pillow here."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return webp
+    img = Image.open(io.BytesIO(webp), formats=("WEBP",))
+    if img.width * img.height > 4096 * 4096:  # checked from the header, before anything is decoded
+        raise ValueError(f"cover of {img.width}x{img.height} is too large")
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=95)
+    return out.getvalue()
 
 
 def _plain(v):
@@ -159,7 +176,9 @@ class Bridge:
                 data = r.read(MAX_COVER + 1)
         else:
             return None
-        return data if len(data) <= MAX_COVER and _picture(data) else None
+        if len(data) > MAX_COVER or not _picture(data):
+            return None
+        return _jpeg(data) if data.startswith(b"RIFF") else data
 
     def command(self, what, to=None):
         """Sends what ("previous", "play-pause", "next", "seek" to second to) to the shown player; returns GET /now once
@@ -288,7 +307,8 @@ def main():
     secret = token(path)
     if len(secret) < 16:
         sys.exit(f"the token in {path} is too short; delete the file to make a new one")
-    print(f"listening on {host}:{port}", flush=True)
+    webp = "as JPEG" if importlib.util.find_spec("PIL") else "as they are (no Pillow)"
+    print(f"listening on {host}:{port}; WebP pictures go out {webp}", flush=True)
     make_server(host, int(port), Bridge(), secret).serve_forever()
 
 

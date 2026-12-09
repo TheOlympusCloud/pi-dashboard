@@ -15,7 +15,8 @@ in
     path = [ pkgs.systemd ]; # busctl
     environment.MUSIC_BRIDGE_LISTEN = "0.0.0.0:${toString port}";
     serviceConfig = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${../music_bridge.py}";
+      # Pillow sends WebP pictures as JPEG: the Pi B+ cannot decode WebP
+      ExecStart = "${pkgs.python3.withPackages (ps: [ ps.pillow ])}/bin/python3 -I ${../music_bridge.py}";
       Restart = "on-failure";
       RestartSec = 10;
     };

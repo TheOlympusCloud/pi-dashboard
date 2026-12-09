@@ -1,10 +1,13 @@
 import http.client
+import importlib.util
+import io
 import json
 import os
 import pathlib
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -14,6 +17,9 @@ from unittest import mock
 import music_bridge as mb
 
 MPRIS = "org.mpris.MediaPlayer2"
+WEBP = bytes.fromhex(  # 40x40 green, lossless, made by Pillow
+    "5249464622000000574542505650384c150000002f27c0090007d0ff88fe078084f0ffbc1ad1ffd40000"
+)
 
 
 def wrap(v):
@@ -157,12 +163,29 @@ class CoverTest(unittest.TestCase):
     def test_webp_is_a_picture_but_other_riff_files_and_fifos_are_not(self):
         with tempfile.TemporaryDirectory() as tmp:
             webp, wav, fifo = (pathlib.Path(tmp, n) for n in ("a.webp", "a.wav", "fifo"))
-            webp.write_bytes(b"RIFF\x10\0\0\0WEBPVP8 " + b"x" * 8)
+            webp.write_bytes(WEBP)
             wav.write_bytes(b"RIFF\x10\0\0\0WAVEfmt " + b"x" * 8)
             os.mkfifo(fifo)
-            self.assertEqual(mb.Bridge(FakeBus(a=player(art=webp.as_uri()))).cover(), webp.read_bytes())
+            with mock.patch.object(mb, "_jpeg", lambda data: b"JPEG of " + data):
+                self.assertEqual(mb.Bridge(FakeBus(a=player(art=webp.as_uri()))).cover(), b"JPEG of " + WEBP)
             self.assertIsNone(mb.Bridge(FakeBus(a=player(art=wav.as_uri()))).cover())
             self.assertIsNone(mb.Bridge(FakeBus(a=player(art=fifo.as_uri()))).cover())  # returns, does not block
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+    def test_a_webp_goes_out_as_the_same_picture_in_jpeg(self):
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(mb._jpeg(WEBP)))
+        self.assertEqual((img.format, img.size), ("JPEG", (40, 40)))
+        self.assertTrue(all(abs(v - w) < 8 for v, w in zip(img.getpixel((20, 20)), (0, 255, 0))))
+        too_big = bytearray(WEBP)
+        too_big[21:25] = (4999 | 4999 << 14).to_bytes(4, "little")  # the header says 5000x5000
+        with self.assertRaisesRegex(ValueError, "5000x5000"):
+            mb._jpeg(bytes(too_big))
+
+    def test_without_pillow_a_webp_goes_out_as_it_is(self):
+        with mock.patch.dict(sys.modules, {"PIL": None}):  # import PIL fails
+            self.assertEqual(mb._jpeg(WEBP), WEBP)
 
     def test_a_file_rewritten_for_the_next_track_is_a_new_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
