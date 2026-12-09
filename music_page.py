@@ -52,10 +52,10 @@ def parse(raw):
     state = raw.get("state")
     length = _seconds(raw.get("length")) or None  # 0 is no length: the bar then has no fill
     position = min(_seconds(raw.get("position")) or 0.0, length or MAX_SECONDS)
-    cover = str(raw.get("cover", ""))
+    cover = str(raw.get("cover") or "")
     return Music(
         state if state in TAGS else "offline",
-        *(str(raw.get(k, ""))[:MAX_TEXT] for k in ("host", "player", "title", "artist", "album")),
+        *(str(raw.get(k) or "")[:MAX_TEXT] for k in ("host", "player", "title", "artist", "album")),
         length,
         position,
         cover if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(\?[A-Za-z0-9]+)?", cover) else "",

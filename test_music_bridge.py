@@ -2,11 +2,14 @@ import http.client
 import json
 import os
 import pathlib
+import socket
 import stat
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 import music_bridge as mb
 
@@ -33,10 +36,11 @@ class FakeBus:
 
     def __init__(self, **players):
         self.players = {f"{MPRIS}.{k}": v for k, v in players.items()}
-        self.calls = []
+        self.calls, self.waits = [], {}
 
-    def __call__(self, *args):
+    def __call__(self, *args, wait=3):
         _, name, _, _, method, *rest = args
+        self.waits[method] = wait
         if method == "ListNames":
             return {"type": "as", "data": [["org.freedesktop.DBus", ":1.4", f"{MPRIS}.playerctld", *self.players]]}
         if name not in self.players:
@@ -75,12 +79,23 @@ class ChoiceTest(unittest.TestCase):
         bus = FakeBus(b=player(title="Fine"))
         bus.players = {f"{MPRIS}.a": None} | bus.players  # GetAll on it fails as busctl would
 
-        def flaky(*args):
+        def flaky(*args, wait=3):
             if f"{MPRIS}.a" in args and "GetAll" in args:
-                raise subprocess.TimeoutExpired("busctl", 3)
-            return bus(*args)
+                raise subprocess.TimeoutExpired("busctl", wait)
+            return bus(*args, wait=wait)
 
         self.assertEqual(mb.Bridge(flaky).now()["title"], "Fine")
+        self.assertEqual(bus.waits["GetAll"], 1)  # a hung player costs 1 s, under the aggregator's 3 s
+
+    def test_busctl_takes_every_argument_as_a_value(self):
+        with mock.patch.object(mb.subprocess, "run") as run:
+            run.return_value.stdout = b""
+            self.assertIsNone(mb.busctl("call", "n", "/p", "i", "Seek", "x", "-5000000", wait=1))
+        self.assertEqual(
+            run.call_args.args[0],
+            ("busctl", "--user", "--json=short", "--", "call", "n", "/p", "i", "Seek", "x", "-5000000"),
+        )
+        self.assertEqual(run.call_args.kwargs["timeout"], 1)
 
 
 class NowTest(unittest.TestCase):
@@ -139,6 +154,26 @@ class CoverTest(unittest.TestCase):
         self.assertIsNone(mb.Bridge(FakeBus(a=player(art="data:image/png;base64,AA=="))).cover())
         self.assertIsNone(mb.Bridge(FakeBus()).cover())
 
+    def test_webp_is_a_picture_but_other_riff_files_and_fifos_are_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            webp, wav, fifo = (pathlib.Path(tmp, n) for n in ("a.webp", "a.wav", "fifo"))
+            webp.write_bytes(b"RIFF\x10\0\0\0WEBPVP8 " + b"x" * 8)
+            wav.write_bytes(b"RIFF\x10\0\0\0WAVEfmt " + b"x" * 8)
+            os.mkfifo(fifo)
+            self.assertEqual(mb.Bridge(FakeBus(a=player(art=webp.as_uri()))).cover(), webp.read_bytes())
+            self.assertIsNone(mb.Bridge(FakeBus(a=player(art=wav.as_uri()))).cover())
+            self.assertIsNone(mb.Bridge(FakeBus(a=player(art=fifo.as_uri()))).cover())  # returns, does not block
+
+    def test_a_file_rewritten_for_the_next_track_is_a_new_cover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            art = pathlib.Path(tmp, "art.png")
+            art.write_bytes(b"\x89PNG\r\n\x1a\nfirst")
+            bridge = mb.Bridge(FakeBus(a=player(art=art.as_uri())))
+            first = bridge.now()["cover"]
+            art.write_bytes(b"\x89PNG\r\n\x1a\nthe second")
+            self.assertNotEqual(bridge.now()["cover"], first)
+            self.assertEqual(bridge.now()["cover"], bridge.now()["cover"])
+
 
 class ServerTest(unittest.TestCase):
     def setUp(self):
@@ -179,6 +214,15 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.bus.calls, [("a", "PlayPause"), ("a", "SetPosition", "ox", "/t/1", "3500000")])
         self.bus.players.clear()
         self.assertEqual(self.ask("POST", "/next")[0], 409)
+
+    def test_a_connection_that_sends_nothing_does_not_hold_the_bridge(self):
+        idle = socket.create_connection(("127.0.0.1", self.srv.server_address[1]))
+        try:
+            start = time.monotonic()
+            self.assertEqual(self.ask("GET", "/now")[0], 200)
+            self.assertLess(time.monotonic() - start, 1)
+        finally:
+            idle.close()
 
     def test_a_failing_bus_is_a_502(self):
         self.bus.players = None  # ListNames then fails

@@ -1022,7 +1022,8 @@ class Music:
         self.call, self.host, self.covers, self.clock = call, host, covers, time.monotonic
         self.wanted, self.lock = threading.Event(), threading.Lock()
         self.fields, self.at, self.failures = {"state": "offline", "host": host}, 0.0, 0
-        self.cover, self.cover_id, self.covers_read, self.missed = None, None, 0, None
+        # covers_read names the pictures; it starts anywhere, so a restart never names a new one like an old one
+        self.cover, self.cover_id, self.covers_read, self.missed = None, None, int.from_bytes(os.urandom(4)), None
 
     def page(self):
         with self.lock:
@@ -1052,16 +1053,14 @@ class Music:
         fields = music_fields(raw, self.host)
         want = str(raw["cover"])[:64] if fields["state"] != "stopped" and raw.get("cover") else None
         if want != self.cover_id:
-            frame = None
             try:
                 frame = cover_frame(self.call("/cover", limit=MAX_COVER)) if want and self.covers else None
             except Exception as e:  # noqa: BLE001 - the record shows meanwhile; tried again next read
                 if self.missed != want:
                     print(f"music: no picture: {type(e).__name__}: {e}", flush=True)
-                self.missed, want = want, self.cover_id
+                frame, self.missed, want = None, want, None  # not the last track's picture either
             with self.lock:
-                if want != self.cover_id:
-                    self.cover, self.cover_id, self.covers_read = frame, want, self.covers_read + 1
+                self.cover, self.cover_id, self.covers_read = frame, want, self.covers_read + 1
         if self.cover is not None and want == self.cover_id:
             fields["cover"] = f"cover.rgb565?{self.covers_read}"
         with self.lock:

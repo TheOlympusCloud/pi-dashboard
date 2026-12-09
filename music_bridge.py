@@ -23,6 +23,7 @@ import json
 import math
 import os
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -33,14 +34,21 @@ MPRIS, PATH, PLAYER = "org.mpris.MediaPlayer2", "/org/mpris/MediaPlayer2", "org.
 SKIP = {f"{MPRIS}.playerctld"}  # a proxy of the other players: they would show twice
 COMMANDS = {"previous": "Previous", "play-pause": "PlayPause", "next": "Next"}
 MAX_COVER = 8 << 20  # bytes
-IMAGES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8", b"RIFF")  # only pictures are ever served from a file
+IMAGES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8")  # and WebP: only pictures are ever served
 SETTLE = (10, 0.05)  # after a command: up to 10 reads 50 ms apart until the player shows it
 
 
-def busctl(*args):
-    """busctl --user --json=short args -> the parsed reply, or None for a call without one."""
-    out = subprocess.run(("busctl", "--user", "--json=short", *args), capture_output=True, timeout=3, check=True).stdout
-    return json.loads(out) if out.strip() else None
+def busctl(*args, wait=3):
+    """busctl --user --json=short args -> the parsed reply, or None for a call without one; raises after wait s.
+    args come after "--", so a negative number is a value, not an option."""
+    out = subprocess.run(
+        ("busctl", "--user", "--json=short", "--", *args), capture_output=True, timeout=wait, check=True
+    )
+    return json.loads(out.stdout) if out.stdout.strip() else None
+
+
+def _picture(data):
+    return data.startswith(IMAGES) or data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
 def _plain(v):
@@ -67,8 +75,8 @@ class Bridge:
         self.bus, self.names, self.last = bus, {}, None
 
     def _props(self, name):
-        reply = self.bus("call", name, PATH, "org.freedesktop.DBus.Properties", "GetAll", "s", PLAYER)
-        return _plain(reply)[0]
+        reply = self.bus("call", name, PATH, "org.freedesktop.DBus.Properties", "GetAll", "s", PLAYER, wait=1)
+        return _plain(reply)[0]  # 1 s: a hung player must not make the whole read time out
 
     def _name(self, name):
         if name not in self.names:
@@ -129,7 +137,7 @@ class Bridge:
             "album": str(meta.get("xesam:album") or ""),
             "length": length,
             "position": _seconds(p.get("Position")),
-            "cover": hashlib.sha256(art.encode()).hexdigest()[:16] if art else None,
+            "cover": hashlib.sha256(f"{art} {_version(art)}".encode()).hexdigest()[:16] if art else None,
             "can_previous": p.get("CanGoPrevious") is True,
             "can_next": p.get("CanGoNext") is True,
             "can_seek": p.get("CanSeek") is True and length is not None,
@@ -141,14 +149,17 @@ class Bridge:
         url = str(((p or {}).get("Metadata") or {}).get("mpris:artUrl") or "")
         parts = urllib.parse.urlsplit(url)
         if parts.scheme == "file":
-            with open(urllib.parse.unquote(parts.path), "rb") as f:
+            path = urllib.parse.unquote(parts.path)
+            if not stat.S_ISREG(os.stat(path).st_mode):  # a FIFO or a device would hold the bridge
+                return None
+            with open(path, "rb") as f:
                 data = f.read(MAX_COVER + 1)
         elif parts.scheme in ("http", "https"):
             with urllib.request.urlopen(url, timeout=5) as r:  # the scheme is checked above
                 data = r.read(MAX_COVER + 1)
         else:
             return None
-        return data if len(data) <= MAX_COVER and data.startswith(IMAGES) else None
+        return data if len(data) <= MAX_COVER and _picture(data) else None
 
     def command(self, what, to=None):
         """Sends what ("previous", "play-pause", "next", "seek" to second to) to the shown player; returns GET /now once
@@ -179,6 +190,16 @@ class Bridge:
         return tuple(now.get(k) for k in ("state", "title", "artist", "album", "cover"))
 
 
+def _version(url):
+    """What changes when the file a file:// picture names is rewritten for the next track: its time and size."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        st = os.stat(urllib.parse.unquote(parts.path)) if parts.scheme == "file" else None
+    except OSError:
+        return ""
+    return f"{st.st_mtime_ns} {st.st_size}" if st else ""
+
+
 def token(path):
     """The token in path; made there, mode 600, when there is none."""
     try:
@@ -197,6 +218,8 @@ def make_server(host, port, bridge, secret):
     want = f"Bearer {secret}".encode()
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 5  # a connection that sends nothing is dropped; meanwhile others are served on their own threads
+
         def _allowed(self):
             if hmac.compare_digest(self.headers.get("Authorization", "").encode(), want):
                 return True
@@ -254,7 +277,9 @@ def make_server(host, port, bridge, secret):
         def log_message(self, *args):
             pass
 
-    return http.server.HTTPServer((host, port), Handler)
+    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    return server
 
 
 def main():

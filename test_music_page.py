@@ -48,6 +48,7 @@ class ParseTest(unittest.TestCase):
         )
         self.assertEqual((m.state, m.length, m.position, m.cover, m.can_next), ("paused", None, 0.0, "", False))
         self.assertEqual(mp.parse({"state": "dancing"}).state, "offline")
+        self.assertEqual(mp.parse({"state": "playing", "title": None, "cover": None})[3:9:5], ("", ""))
         self.assertEqual(music(position=1e9).position, 245.0)
         self.assertEqual(music(title="t" * 999).title, "t" * 200)
         self.assertEqual(music().cover, "cover.rgb565?1")

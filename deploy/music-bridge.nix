@@ -10,6 +10,8 @@ in
   systemd.user.services.music-bridge = {
     description = "What plays here, for the Pi dashboard";
     wantedBy = [ "default.target" ];
+    # Every user with a session gets one; to start it for one user only, add:
+    # unitConfig.ConditionUser = "<your user>";
     path = [ pkgs.systemd ]; # busctl
     environment.MUSIC_BRIDGE_LISTEN = "0.0.0.0:${toString port}";
     serviceConfig = {

@@ -1418,6 +1418,7 @@ class MusicTest(unittest.TestCase):
     def test_a_read_serves_the_track_and_its_picture_moving_the_position_on(self):
         bridge = FakeBridge(cover=png())
         m = self.music(bridge)
+        n = m.covers_read
         self.assertEqual(m.page(), {"state": "offline", "host": "hades"})
         m.read()
         self.clock[0] += 2.5
@@ -1425,7 +1426,7 @@ class MusicTest(unittest.TestCase):
         self.assertEqual(
             (page["state"], page["title"], page["position"]), ("playing", "Lanterns Over the Harbour", 104.5)
         )
-        self.assertEqual((page["cover"], len(m.cover)), ("cover.rgb565?1", 200 * 200 * 2))
+        self.assertEqual((page["cover"], len(m.cover)), (f"cover.rgb565?{n + 1}", 200 * 200 * 2))
         self.clock[0] += 1000
         self.assertEqual(m.page()["position"], 245.0)  # never past the end
         m.read()
@@ -1433,7 +1434,7 @@ class MusicTest(unittest.TestCase):
         bridge.now |= {"cover": "def", "state": "paused"}
         m.read()
         self.clock[0] += 5
-        self.assertEqual((m.page()["cover"], m.page()["position"]), ("cover.rgb565?2", 102.0))
+        self.assertEqual((m.page()["cover"], m.page()["position"]), (f"cover.rgb565?{n + 2}", 102.0))
 
     def test_a_picture_that_fails_shows_the_record_and_is_tried_again(self):
         bridge = FakeBridge(cover=OSError("timed out"))
@@ -1445,6 +1446,26 @@ class MusicTest(unittest.TestCase):
         m = self.music(FakeBridge(cover=b"never fetched"), covers=False)  # without Pillow
         m.read()
         self.assertEqual((m.page().get("cover"), m.cover), (None, None))
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
+    def test_a_track_whose_picture_fails_shows_the_record_not_the_last_tracks_picture(self):
+        bridge = FakeBridge(cover=png())
+        m = self.music(bridge)
+        m.read()
+        self.assertIn("cover", m.page())
+        bridge.now["cover"], bridge.cover = "def", FileNotFoundError("GET /cover: HTTP 404")
+        m.read()
+        self.assertNotIn("cover", m.page())
+        self.assertIsNone(m.cover)  # GET /cover.rgb565 is then a 404
+        m.read()
+        self.assertEqual(bridge.asked.count(("GET", "/cover")), 3)  # tried again
+        bridge.cover = png((0, 0, 0))
+        m.read()
+        self.assertIn("cover", m.page())
+
+    def test_pictures_are_named_anew_after_a_restart(self):
+        names = {self.music(FakeBridge()).covers_read for _ in range(3)}
+        self.assertEqual(len(names), 3)
 
     def test_nothing_playing_has_no_picture_and_hades_is_offline_from_the_second_failed_read(self):
         bridge = FakeBridge({"state": "stopped", "cover": "abc"})
