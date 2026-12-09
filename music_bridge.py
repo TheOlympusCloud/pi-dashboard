@@ -55,7 +55,8 @@ def _picture(data):
 
 
 def _jpeg(webp):
-    """A WebP picture -> the same picture as a JPEG, which the Pi can decode; as it is without Pillow here."""
+    """A WebP picture -> the same picture as a JPEG, which the Pi can decode, at most 800 px wide or high; as it is
+    without Pillow here."""
     try:
         from PIL import Image
     except ImportError:
@@ -63,6 +64,7 @@ def _jpeg(webp):
     img = Image.open(io.BytesIO(webp), formats=("WEBP",))
     if img.width * img.height > 4096 * 4096:  # checked from the header, before anything is decoded
         raise ValueError(f"cover of {img.width}x{img.height} is too large")
+    img.thumbnail((800, 800))  # the Pi shows 200 x 200; a JPEG of a large one could pass the aggregator's 8 MB
     out = io.BytesIO()
     img.convert("RGB").save(out, "JPEG", quality=95)
     return out.getvalue()

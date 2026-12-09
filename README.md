@@ -280,7 +280,7 @@ Logs: `journalctl --user-unit pi-dashboard-aggregator`.
 
 ## hades changes
 
-The Music page needs one thing on hades: the music bridge, `music_bridge.py`. It is a small HTTP server that reads the MPRIS media players on the logged-in user's session bus through `busctl` (systemd's, already there) and passes the four commands on to the player it shows: the one that plays (the one that played last, if several do), else the last one shown, else one that is paused with a track. It uses the Python standard library, plus Pillow to send a WebP picture as a JPEG (the Pi cannot decode WebP); without Pillow it sends WebP as it is, and the page shows the record for it. `deploy/music-bridge.nix` installs it on NixOS; import it from hades's configuration with `music_bridge.py` one folder up, as in this repository (or change the path in it), and switch.
+The Music page needs one thing on hades: the music bridge, `music_bridge.py`. It is a small HTTP server that reads the MPRIS media players on the logged-in user's session bus through `busctl` (systemd's, already there) and passes the four commands on to the player it shows: the one that plays (the one that played last, if several do), else the last one shown, else one that is paused with a track. It uses the Python standard library, plus Pillow to send a WebP picture as a JPEG at most 800 px wide or high (the Pi cannot decode WebP); without Pillow it sends WebP as it is, and the page shows the record for it. `deploy/music-bridge.nix` installs it on NixOS; import it from hades's configuration with `music_bridge.py` one folder up, as in this repository (or change the path in it), and switch.
 
 | Change | Why | Revert |
 |---|---|---|

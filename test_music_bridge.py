@@ -178,6 +178,9 @@ class CoverTest(unittest.TestCase):
         img = Image.open(io.BytesIO(mb._jpeg(WEBP)))
         self.assertEqual((img.format, img.size), ("JPEG", (40, 40)))
         self.assertTrue(all(abs(v - w) < 8 for v, w in zip(img.getpixel((20, 20)), (0, 255, 0))))
+        wide = io.BytesIO()
+        Image.new("RGB", (1600, 400), (0, 0, 255)).save(wide, "WEBP")
+        self.assertEqual(Image.open(io.BytesIO(mb._jpeg(wide.getvalue()))).size, (800, 200))  # shrunk, same shape
         too_big = bytearray(WEBP)
         too_big[21:25] = (4999 | 4999 << 14).to_bytes(4, "little")  # the header says 5000x5000
         with self.assertRaisesRegex(ValueError, "5000x5000"):
