@@ -81,6 +81,7 @@ COVER, COVER_Y = (200, 200), 30  # the Music page's cover and its top row on the
 MAX_COVER = 8 << 20  # bytes of one cover picture
 MUSIC_STALE_POLLS = 2  # failed bridge reads in a row after which hades is served as offline
 MUSIC_COMMANDS = ("previous", "play-pause", "next", "seek")
+ENDLESS = 1e6  # s, about 11.5 days: a longer track is a live stream (Brave gives one a near-endless length)
 MAX_SNAPSHOT = 2 << 20  # bytes of one camera snapshot
 MAX_SPOOLS = 100
 MINING_STALE_POLLS = 3  # failed pool polls in a row after which the Mining page is served as offline
@@ -1007,6 +1008,8 @@ def music_fields(raw, host):
     out |= {
         k: None if _number(raw.get(k)) is None else round(min(max(raw[k], 0), 1e7), 3) for k in ("length", "position")
     }
+    if out["length"] is not None and out["length"] >= ENDLESS:
+        out["length"] = None  # a live stream: the page then shows no times and no bar to seek on
     return out | {k: raw.get(k) is True for k in ("can_previous", "can_next", "can_seek")}
 
 

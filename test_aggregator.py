@@ -1378,6 +1378,9 @@ class MusicFieldsTest(unittest.TestCase):
         odd = a.music_fields({"state": "paused", "title": "x" * 999, "length": "1", "position": -5, "can_next": 1}, "h")
         self.assertEqual((len(odd["title"]), odd["length"], odd["position"], odd["can_next"]), (200, None, 0, False))
         self.assertEqual(a.music_fields({"state": "playing", "length": float("inf")}, "h")["length"], None)
+        for live in (1e6, 9.2e12):  # a live stream in Brave
+            self.assertEqual(a.music_fields({"state": "playing", "length": live}, "h")["length"], None)
+        self.assertEqual(a.music_fields({"state": "playing", "length": 40 * 3600.0}, "h")["length"], 144000.0)
         self.assertEqual(a.music_fields({"state": "rm -rf"}, "h"), {"state": "stopped", "host": "h"})
         with self.assertRaises(AttributeError):
             a.music_fields(["not", "an", "object"], "h")
