@@ -23,8 +23,9 @@ AGG_MUSIC_POLL seconds, and at once while the Pi asks for GET /music.json. The P
 process sends that change something.
 
 Camera: with AGG_CAMERA_URL, a Camera page shows a Thingino camera live: its 640x360 stream's snapshots, read with
-the API key in CAMERA_KEY, are served to the Pi in colour, GET /frame.rgb565, while the Pi asks for them (needs
-Pillow). The page's state follows the last snapshot: live, offline, denied (the key refused), or no login (no key).
+the API key in CAMERA_KEY as Thingino's token parameter, are served to the Pi in colour, GET /frame.rgb565, while the
+Pi asks for them (needs Pillow). The page's state follows the last snapshot: live, offline, denied (the key refused),
+or no login (no key).
 
 Pages that have no live source (Printer without AGG_PRINTER_URL, Lab without AGG_PROXMENUX_URL) come from the static
 file in AGG_STATIC.
@@ -1097,11 +1098,11 @@ class Camera:
     frame() answers the Pi: the last frame while it is fresh, and it asks for the next one; grab(), on the camera's
     own thread, takes a snapshot when one was asked for. So the Pi gets a frame at once, the frame rate follows its
     requests, and the camera costs nothing while its page is not shown. url is the snapshot URL, None while unknown;
-    size the frames' in pixels; headers go with each request. reached tells whether the last snapshot was answered.
+    size the frames' in pixels. reached tells whether the last snapshot was answered.
     """
 
-    def __init__(self, size=CAMERA, headers=None, label="camera"):
-        self.url, self.size, self.headers, self.label = None, size, headers, label
+    def __init__(self, size=CAMERA, label="camera"):
+        self.url, self.size, self.label = None, size, label
         self.error, self.reached, self.clock = None, False, time.monotonic
         self.wanted, self.last = threading.Event(), (-math.inf, None)
 
@@ -1118,7 +1119,7 @@ class Camera:
         url, shot, self.error, reached = self.url, None, None, False
         try:
             if url:
-                snapshot = http_get(url, 3, MAX_SNAPSHOT, self.headers)
+                snapshot = http_get(url, 3, MAX_SNAPSHOT)
                 reached = True
                 shot = colour_frame(snapshot, self.size)
         except Exception as e:  # noqa: BLE001 - no frame rather than an old one
@@ -1145,11 +1146,17 @@ def camera_state(camera):
     """The Camera page's state after the last snapshot: no login without a key, denied when the camera refused the
     key, offline when it did not answer, else live (also before the first snapshot, and when a snapshot could not be
     decoded: the Pi then says the frames stopped)."""
-    if not camera.headers:
+    if not camera.url:
         return "no login"
     if camera.reached or camera.error is None:
         return "live"
     return "denied" if isinstance(camera.error, PermissionError) else "offline"
+
+
+def thingino_url(url, key):
+    """The snapshot URL of the Thingino camera at url with its API key, or None without a key. The key goes as the token
+    parameter: Thingino takes an X-API-Key header too, but builds such as the studio's do not pass it on (401)."""
+    return f"{url.rstrip('/')}{THINGINO_SNAPSHOT}?token={urllib.parse.quote(key, safe='')}" if key else None
 
 
 def camera_refresh(feed, static, camera, name):
@@ -1271,11 +1278,8 @@ def main():
         parts, key = urllib.parse.urlsplit(view_url), os.environ.get("CAMERA_KEY", "").strip()
         if parts.scheme not in ("https", "http") or not parts.hostname:
             raise ValueError("AGG_CAMERA_URL must be http(s)://host[:port]")
-        if any(c in key for c in "\r\n"):  # http.client would refuse the header: the page asks for a key again
-            print("camera page: CAMERA_KEY has a line break", flush=True)
-            key = ""
-        view = Camera(CAMERA_PAGE, {"X-API-Key": key} if key else None, "camera page")
-        view.url = view_url.rstrip("/") + THINGINO_SNAPSHOT
+        view = Camera(CAMERA_PAGE, "camera page")
+        view.url = thingino_url(view_url, key)
         feed["camera_view"] = view
         grabbed = functools.partial(camera_refresh, feed, static, view, os.environ.get("AGG_CAMERA_NAME") or "camera")
         grabbed()

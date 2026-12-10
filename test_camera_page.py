@@ -152,15 +152,16 @@ class DashboardTest(unittest.TestCase):
 
 
 class FakeThingino:
-    """A Thingino camera on a local port: /x/ch1.jpg for the API key `k`, 401 without it, as the camera does."""
+    """A Thingino camera on a local port, like the studio's: /x/ch1.jpg for the API key `k/+=` as the token parameter,
+    401 otherwise, also for the key in an X-API-Key header, which its build does not pass on."""
 
     def __init__(self, data):
-        self.keys, fake = [], self
+        self.paths, fake = [], self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                fake.keys.append(self.headers.get("X-API-Key"))
-                good = self.path == "/x/ch1.jpg" and self.headers.get("X-API-Key") == "k"
+                fake.paths.append(self.path)
+                good = self.path == "/x/ch1.jpg?token=k%2F%2B%3D"
                 body = data if good else b'{"error":"Authentication required"}'
                 self.send_response(200 if good else 401)
                 self.send_header("Content-Length", str(len(body)))
@@ -179,21 +180,28 @@ class FakeThingino:
         self.srv.server_close()
 
 
+def camera(cam, key="k/+="):
+    """The Camera page's camera for the fake one, with key."""
+    out = a.Camera(a.CAMERA_PAGE)
+    out.url = a.thingino_url(cam.url + "/", key)
+    return out
+
+
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow, like the camera")
 class AggregatorTest(unittest.TestCase):
     def test_the_state_follows_the_last_snapshot(self):
         cam = FakeThingino(jpeg(640, 360))
-        good, bad = a.Camera(a.CAMERA_PAGE, {"X-API-Key": "k"}), a.Camera(a.CAMERA_PAGE, {"X-API-Key": "x"})
+        good, bad = camera(cam), camera(cam, "wrong")
         try:
-            self.assertEqual(a.camera_state(a.Camera(a.CAMERA_PAGE)), "no login")
+            self.assertEqual(a.camera_state(camera(cam, "")), "no login")
             self.assertEqual(a.camera_state(good), "live")  # before the first snapshot
             for c in (good, bad):
-                c.url = cam.url + a.THINGINO_SNAPSHOT
                 c.frame()
                 c.grab()
             self.assertEqual((a.camera_state(good), a.camera_state(bad)), ("live", "denied"))
             self.assertEqual(len(good.frame()), 480 * 270 * 2)
-            self.assertEqual(cam.keys, ["k", "x"])
+            self.assertEqual(cam.paths, ["/x/ch1.jpg?token=k%2F%2B%3D", "/x/ch1.jpg?token=wrong"])
+            self.assertNotIn("wrong", str(bad.error))  # the error is logged: the key must not be in it
             cam.close()
             good.frame()
             good.grab()
@@ -203,8 +211,7 @@ class AggregatorTest(unittest.TestCase):
 
     def test_a_snapshot_that_does_not_decode_is_live_without_a_frame(self):
         cam = FakeThingino(b"not a jpeg")
-        c = a.Camera(a.CAMERA_PAGE, {"X-API-Key": "k"})
-        c.url = cam.url + a.THINGINO_SNAPSHOT
+        c = camera(cam)
         try:
             c.frame()
             c.grab()
@@ -213,7 +220,8 @@ class AggregatorTest(unittest.TestCase):
             cam.close()
 
     def test_the_page_is_published_after_the_others_and_only_when_it_changes(self):
-        feed, c = {"music": {"title": "Music", "music": {}}}, a.Camera(a.CAMERA_PAGE, {"X-API-Key": "k"})
+        feed, c = {"music": {"title": "Music", "music": {}}}, a.Camera(a.CAMERA_PAGE)
+        c.url = a.thingino_url("http://cam", "k")
         a.camera_refresh(feed, [], c, "studio")
         body = feed["body"]
         self.assertEqual(json.loads(body)["pages"][-1], {"title": "Camera", "camera": LIVE})
@@ -225,8 +233,7 @@ class AggregatorTest(unittest.TestCase):
 
     def test_the_pi_gets_the_frames_from_the_aggregator(self):
         cam = FakeThingino(jpeg(640, 360))
-        c = a.Camera(a.CAMERA_PAGE, {"X-API-Key": "k"})
-        c.url = cam.url + a.THINGINO_SNAPSHOT
+        c = camera(cam)
         agg = a.make_server("127.0.0.1", 0, {"body": b"{}", "camera_view": c})
         threading.Thread(target=agg.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{agg.server_address[1]}/frame.rgb565"
