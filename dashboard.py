@@ -12,7 +12,8 @@ page (printer_page.py) shows the printer's camera, fetched next to the feed only
 while that page is shown; the Spools page, the spools Spoolman holds; the Lab page
 (lab_page.py), the Proxmox host as ProxMenux sees it; the Mining page (mining_page.py),
 a wallet's rigs and earnings on its pool; the Music page (music_page.py), what plays on hades, with buttons
-and a time bar that send commands back through the aggregator. A swipe up or down scrolls a page of several screens.
+and a time bar that send commands back through the aggregator; the Camera page (camera_page.py), a camera live, its
+frames fetched next to the feed only while that page is shown. A swipe up or down scrolls a page of several screens.
 """
 
 import array
@@ -27,6 +28,7 @@ import time
 import zlib
 
 import agents_scene
+import camera_page
 import lab_page
 import mining_page
 import music_page
@@ -34,7 +36,8 @@ import printer_page
 
 W, H = 480, 320
 ROW_H, ROWS = 32, 10
-MAX_PAGES = 6
+MAX_PAGES = 7
+MAX_FRAME = 1 << 19  # bytes of a camera frame: the Camera page's is 259,200
 SWIPE_PX = 80  # horizontal travel that turns a press into a page change
 TAP_PX = 30  # a press that travels less than this either way is a tap
 BADGE = (W - 9, 4, 8, 8)  # x, y, w, h of the red mark shown while the aggregator is unreachable, right of row values
@@ -204,8 +207,8 @@ def normalise(doc):
 
     scene is what draws the page instead of rows: None, a tuple of agents_scene.Agent for an Agents page (its
     items mirror the agents as rows), or for the pages without items a printer_page.Printer (Printer page),
-    printer_page.Spools (Spools page), lab_page.Lab (Lab page), mining_page.Mining (Mining page) or
-    music_page.Music (Music page).
+    printer_page.Spools (Spools page), lab_page.Lab (Lab page), mining_page.Mining (Mining page),
+    music_page.Music (Music page) or camera_page.Camera (Camera page).
     """
     pages = []
     for p in doc["pages"][:MAX_PAGES]:
@@ -220,6 +223,8 @@ def normalise(doc):
             agents, raw = mining_page.parse(p["mining"]), ()
         elif "music" in p:
             agents, raw = music_page.parse(p["music"]), ()
+        elif "camera" in p:
+            agents, raw = camera_page.parse(p["camera"]), ()
         elif "agents" in p:
             agents = tuple(
                 agents_scene.Agent(
@@ -309,9 +314,11 @@ _UNDRAWN = object()
 class Dashboard:
     """Page state plus banded drawing: a band is repainted only when what it shows has changed."""
 
-    def __init__(self, screen, font, panel=None, printer=None, spools=None, lab=None, mining=None, music=None):
+    def __init__(
+        self, screen, font, panel=None, printer=None, spools=None, lab=None, mining=None, music=None, camera=None
+    ):
         self.s, self.font, self.panel, self.printer_view, self.spools_view = screen, font, panel, printer, spools
-        self.lab_view, self.mining_view, self.music_view = lab, mining, music
+        self.lab_view, self.mining_view, self.music_view, self.camera_view = lab, mining, music, camera
         self.pages, self.page, self.data_at = [], 0, 0.0
         self.failing, self.badge = False, False
         self.drawn, self.frame = {}, None  # frame: the camera's (lines, time it arrived)
@@ -367,7 +374,7 @@ class Dashboard:
         """The current page's agents when they are drawn as the scene; None when the page draws rows."""
         scene = self.pages[self.page][2] if self.panel and self.pages else None
         pages = printer_page.Printer | printer_page.Spools | lab_page.Lab | mining_page.Mining | music_page.Music
-        return None if isinstance(scene, pages) else scene
+        return None if isinstance(scene, pages | camera_page.Camera) else scene
 
     def _shown(self, kind, view):
         scene = self.pages[self.page][2] if view and self.pages else None
@@ -388,6 +395,10 @@ class Dashboard:
     def mining(self):
         """The current page's wallet when the Mining page is shown; None otherwise."""
         return self._shown(mining_page.Mining, self.mining_view)
+
+    def camera(self):
+        """The current page's camera when the Camera page is shown; None otherwise."""
+        return self._shown(camera_page.Camera, self.camera_view)
 
     def music(self):
         """(track, monotonic time it was read) for the shown Music page: its own latest read once it has one, else
@@ -423,14 +434,22 @@ class Dashboard:
         self.music_view.confirm()
 
     def camera_url(self, feed_url):
-        """Where the shown Printer page's camera frames are, next to the feed; None when none are wanted."""
-        p = self.printer()
-        return f"{feed_url.rpartition('/')[0]}/{p.camera}" if p and p.camera and p.state != "offline" else None
+        """Where the shown Printer or Camera page's frames are, next to the feed; None when none are wanted. The Camera
+        page asks while its camera is offline or refuses the login too: each ask is a try, and a frame is the news."""
+        p, cam = self.printer(), self.camera()
+        if cam is not None:
+            name = cam.frame if cam.state != "no login" else ""
+        else:
+            name = p.camera if p and p.state != "offline" else ""
+        return f"{feed_url.rpartition('/')[0]}/{name}" if name else None
 
     def set_camera(self, frame, now):
         """A camera frame from the aggregator; a broken one keeps the last, which then goes stale."""
         try:
-            self.frame = printer_page.camera_rows(frame), now
+            if self.camera() is not None:
+                self.camera_view.take(frame, now)
+            else:
+                self.frame = printer_page.camera_rows(frame), now
         except ValueError:
             pass
 
@@ -455,13 +474,14 @@ class Dashboard:
 
     def draw(self, now):
         """Repaint and flush the bands whose content changed; returns their (y0, y1)."""
-        agents, printer, spools, lab, mining, music, done = (
+        agents, printer, spools, lab, mining, music, camera, done = (
             self.agents(),
             self.printer(),
             self.spools(),
             self.lab(),
             self.mining(),
             self.music(),
+            self.camera(),
             [],
         )
         views = (
@@ -471,6 +491,7 @@ class Dashboard:
             (self.lab_view, lab),
             (self.mining_view, mining),
             (self.music_view, music),
+            (self.camera_view, camera),
         )
         if music is None:
             self.live = None  # back on the page, the feed's read shows until the page's own comes
@@ -480,7 +501,7 @@ class Dashboard:
         if self.badge and not self.failing:
             self.badge = False
             self.drawn.pop(0, None)
-        if any(v is not None for v in (printer, spools, lab, mining, music)):
+        if any(v is not None for v in (printer, spools, lab, mining, music, camera)):
             self.drawn.clear()  # the page covers the rows: repaint them when a rows page comes back
             if printer is not None:
                 done += self.printer_view.draw(printer, self.frame, now)
@@ -490,6 +511,8 @@ class Dashboard:
                 done += self.lab_view.draw(lab, now)
             elif mining is not None:
                 done += self.mining_view.draw(mining, now)
+            elif camera is not None:
+                done += self.camera_view.draw(camera, self.data_at, now)
             else:
                 m, at = music
                 done += self.music_view.draw(m, at, self.cover[1] if self.cover[0] == m.cover else None, now)
@@ -549,6 +572,7 @@ def main():
     url = os.environ.get("DASH_URL", "http://127.0.0.1:8080/dashboard.json")
     poll = float(os.environ.get("DASH_POLL", "10"))
     camera_every = float(os.environ.get("DASH_CAMERA", "0.5"))
+    camera_page_every = float(os.environ.get("DASH_CAMERA_PAGE", "0.67"))
     music_every = float(os.environ.get("DASH_MUSIC", "2"))
     cal = tuple(int(v) for v in os.environ.get("DASH_TOUCH_CAL", TOUCH_CAL).split(","))
     flip = os.environ.get("DASH_ROTATE", "0") == "180"
@@ -577,6 +601,7 @@ def main():
         lab_page.LabPage(*fonts),
         mining_page.MiningPage(*fonts, huge),
         music_page.MusicPage(*fonts),
+        camera_page.CameraPage(*fonts),
     )
     dash = Dashboard(screen, big, panel, *pages)
     touch = Touch(cal, W, H, flip)
@@ -605,9 +630,9 @@ def main():
                 was_ok = ok
         camera = dash.camera_url(url)
         if camera and now >= next_camera:
-            next_camera = now + camera_every
-            try:  # the aggregator answers at once with the latest frame, so this blocks swipes for ~20 ms
-                dash.set_camera(fetch(camera, 1, 1 << 17), time.monotonic())
+            next_camera = now + (camera_page_every if dash.camera() else camera_every)
+            try:  # the aggregator answers at once with the latest frame: this blocks swipes ~20 ms (~40 on the Camera page)
+                dash.set_camera(fetch(camera, 1, MAX_FRAME), time.monotonic())
             except Exception:  # noqa: BLE001, S110 - no new frame: the picture goes stale and the page says so
                 pass
         music = dash.music_url(url)

@@ -4,13 +4,13 @@ A touch dashboard for a Raspberry Pi Model B+ (ARMv6, 700 MHz, 512 MB) with an A
 
 - `dashboard.py` is the Pi client. It uses the Python standard library only. It draws straight into the PiTFT framebuffer (`fb_hx8357d`, 480x320 RGB565) and copies only the screen bands that changed, so fbtft sends only those lines over SPI. Between updates it sleeps in `select()`.
 - Touch comes from the STMPE610 (`stmpe-ts`) through evdev. A swipe of at least 80 px to the left shows the next page, to the right the previous one, and the pages wrap around. A swipe up or down scrolls a page that has more than one screen (the Spools, Lab and Mining pages), and a press that moves less than 30 px either way is a tap; taps only do something on the Spools page, on the Mining page's rigs and on the Music page's buttons and time bar. While a press is held, its start and where the finger is now are the medians of its second to fourth samples and of its last three; the Music page uses them to show a pressed button and to drag its knob. A press's start and end are the medians of its first and last quarter of samples, without the noisy first and last sample. A press of two samples or fewer counts as a tap.
-- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, its Lab page from ProxMenux Monitor, its Mining page from the mining pool, and its Music page from a small bridge on hades (`music_bridge.py`), which also takes the Music page's commands back to hades's player. Until the aggregator is deployed, the client reads that mock file directly.
+- `aggregator.py` serves the JSON, from a lab server or from the Pi itself. Its Agents page comes from Multica, its Printer page from the printer's Moonraker, camera included, its Spools page from Spoolman, its Lab page from ProxMenux Monitor, its Mining page from the mining pool, its Music page from a small bridge on hades (`music_bridge.py`), which also takes the Music page's commands back to hades's player, and its Camera page from a Thingino camera. Until the aggregator is deployed, the client reads that mock file directly.
 
 Why no pygame: on this board it needs SDL2 from apt (root) before it can even import, and SDL2 has no output for this framebuffer anyway. The standard library plus the Terminus console fonts already on Raspberry Pi OS (`/usr/share/consolefonts`) cover everything the screen needs.
 
 ## Screen
 
-Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 6 pages are shown, in the order the aggregator sends them.
+Every page fills the screen: there is no status bar and no tab bar. A rows page has 10 rows of 32 px. A page with more than 10 items shows `+N more` in its last row. Up to 7 pages are shown, in the order the aggregator sends them.
 
 Text uses Terminus from `/usr/share/consolefonts`: `Uni2-TerminusBold16` (8x16) for the Agents page's nameplates, `Uni2-Terminus12x6` (6x12) for its monitor and bubbles, and `Uni2-TerminusBold24x12` for the rows. The Printer page uses all three; the Mining page also uses `Uni2-TerminusBold32x16` for its price and hashrate.
 
@@ -78,6 +78,17 @@ A page with `music` (see the contract) shows what plays on hades, in its own des
 
 While a track plays the page moves the time on by itself, and repaints only the time bar's 16 lines when the time or the bar's fill changes. While the page is shown it reads what plays from the aggregator every `DASH_MUSIC` seconds (2), so a change made on hades shows within about 2 to 4 s. A command waits for hades's answer (under a second, at most 5 s), and nothing on the screen moves meanwhile.
 
+### Camera page
+
+A page with `camera` (see the contract) shows a camera running Thingino live (here the studio's), in its own design: the picture across the whole width, 480x270, with a line above it and one below. `camera_page.py` draws it with the design's own layout code on the Lab page's `Canvas`, with the camera sprite from `assets/camera`; with the design's sample data it gives its mockups pixel for pixel. Nothing is drawn over the picture, taps do nothing, and a sideways swipe anywhere changes the page.
+
+- **Header:** a gold `CAMERA` badge, the camera's name and its state: `LIVE` in gold, or `STARTING`, `NO PICTURE`, `OFFLINE`, `DENIED` or `NO LOGIN`.
+- **Picture:** the camera's 640x360 stream scaled to 480x270, in colour, as it comes; nothing is cut. While the page is shown, the client fetches a frame every `DASH_CAMERA_PAGE` seconds (0.67 by default: 1.5 a second, see "Measured on the B+") from next to the feed, and repaints only the lines that changed. A frame the aggregator serves twice is not a new one.
+- **Footer:** a gold square that flips with every new frame, the frames shown per second over the last 5 s, and the Pi's clock when the last frame came. These 16 lines are all that changes besides the picture.
+- **States:** until the first frame the page says it waits for the camera (no frame from an earlier visit is ever shown). After 3 s without a frame it takes the picture away and says the frames stopped, with the time of the last one. When the aggregator says the camera does not answer, refuses the key or has no key, the page says so at once, with the command that stores a key where it helps; a frame that comes after that news brings the picture back.
+
+The camera's own text and logo are best switched off in its settings: the page names the camera and gives the time itself, and the camera's small text blurs at 3/4 size. The page works the same with them on.
+
 ### Spools page
 
 A page with `spoolman` (see the contract) shows the spools Spoolman holds, as cards of 4 columns by 6 rows under a gold `SPOOLS` badge, the number of spools and the kilograms left. Each card has the spool in its filament's colour (dark colours and unknown ones dotted, an empty spool plain), the grams left, the material and vendor, the filament's name and a gold bar of what is left. Spools of one filament sit together, the emptiest first. With more than 24 spools, they come 24 a screen: swipe up for the next screen, down for the previous one, and the header shows which screen is shown and which way there are more (`▲2/3▼`). When Spoolman does not answer, the page says so and shows no spools. The page is repainted only when the spools change.
@@ -106,7 +117,7 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 
 | Field | Required | Meaning |
 |---|---|---|
-| `pages[].title` | yes | page name (not drawn); the first 6 pages are shown |
+| `pages[].title` | yes | page name (not drawn); the first 7 pages are shown |
 | `pages[].items[].name` | no | left text |
 | `pages[].items[].value` | no | right text, up to 16 characters, in the state colour |
 | `pages[].items[].state` | no | `ok` green, `busy` blue, `warn` amber, `err` red, anything else grey |
@@ -154,6 +165,10 @@ If the aggregator can't be reached or sends something invalid, the last good dat
 | `pages[].music.cover` | no | a file name next to the feed (`cover.rgb565?<n>`, `n` new with each picture) that serves the track's picture: 200x200 pixels of RGB565, low byte first, already dithered (80,000 bytes); none for the record |
 | `pages[].music.can_previous`, `.can_next`, `.can_seek` | no | what the player allows |
 | `pages[].printer.camera` | no | a file name next to the feed (`camera.rgb565`) that serves the camera's frames: 320x180 pixels of RGB565, low byte first, as the screen takes them (115,200 bytes) |
+| `pages[].camera` | instead of `items` | makes the page the Camera page |
+| `pages[].camera.name` | no | what to call the camera (40 characters at most; 16 are shown) |
+| `pages[].camera.state` | no | `live`; `offline` (the camera does not answer), `denied` (it refuses the key) or `no login` (no key stored; the Pi then asks for no frames); anything else counts as offline |
+| `pages[].camera.frame` | no | a file name next to the feed (`frame.rgb565`) that serves the camera's frames: 480x270 pixels of RGB565, low byte first (259,200 bytes), or 503 without a fresh one |
 
 ```json
 {"title": "Agents", "agents": [{"name": "Iris", "status": "working", "issue": "OLYMPUS-1", "title": "Enclosure"}, {"name": "Talos", "status": "idle"}]}
@@ -174,6 +189,10 @@ The aggregator decides everything shown: which services, how values are formatte
   "cover": "cover.rgb565?1", "can_previous": true, "can_next": true, "can_seek": true}}
 ```
 
+```json
+{"title": "Camera", "camera": {"name": "studio", "state": "live", "frame": "frame.rgb565"}}
+```
+
 Next to the feed, an aggregator with a Music page also serves `GET music.json`, that page's object alone (and it reads hades again at once), and takes the Pi's commands: `POST music/previous`, `music/play-pause`, `music/next` and `music/seek?to=<seconds>`, each answered with `music.json` as it is after the command.
 
 ## Install on the Pi
@@ -190,6 +209,7 @@ Settings in `~/pi-dashboard/dashboard.env`. Apply changes with `systemctl --user
 | `DASH_POLL` | `10` | seconds between polls |
 | `DASH_CAMERA` | `0.5` | seconds between camera frames while the Printer page is shown |
 | `DASH_MUSIC` | `2` | seconds between reads of what plays while the Music page is shown |
+| `DASH_CAMERA_PAGE` | `0.67` | seconds between camera frames while the Camera page is shown |
 | `DASH_ROTATE` | `0` | `180` for a panel mounted upside down: the picture and the touches are turned half a turn in software, with no change to the Pi's boot config. It costs the B+ about 9 ms per 185 lines drawn, about 5% more CPU while the Lab network or the camera moves. The calibration stays the one for the panel's own orientation. |
 | `DASH_TOUCH_CAL` | `108,3850,3968,217,1` | raw `x0,x1,y0,y1,swap`: with `swap=1`, raw Y maps to screen x (`x0` → left edge, `x1` → right edge) and raw X maps to screen y (`y0` → top, `y1` → bottom). The default is Adafruit's matrix for `rotate=90`. |
 
@@ -197,7 +217,7 @@ To re-calibrate, tap the four corners of the screen and read the `raw=` values f
 
 ## Aggregator
 
-`aggregator.py` runs on a lab server or on the Pi. It uses the Python standard library (3.11 or newer), the `multica` CLI when the host has it, and Pillow for the printer's camera. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source (Lab without `AGG_PROXMENUX_URL`, Printer without `AGG_PRINTER_URL`) come from `mock/dashboard.json`.
+`aggregator.py` runs on a lab server or on the Pi. It uses the Python standard library (3.11 or newer), the `multica` CLI when the host has it, and Pillow for the printer's camera, the Music page's cover and the Camera page. Every 30 s it reads Multica and serves `GET /dashboard.json` on port 8080. Pages without a live source (Lab without `AGG_PROXMENUX_URL`, Printer without `AGG_PRINTER_URL`) come from `mock/dashboard.json`.
 
 From Multica it serves, for each agent, its name and status; for a working agent the issue it runs and since when; how many runs it finished and failed since midnight and how many wait; and the last issue it finished and when. Nothing else: the aggregator builds these fields itself from run times and issue identifiers and titles, so instructions, MCP config, run results, errors, comments and every other field stay on the server. So does the token. Issue identifiers and titles are cached for 10 minutes. The aggregator only runs `multica agent list`, `multica agent tasks` and `multica issue get`. A brief outage keeps the last good agents. From the 3rd failed poll in a row (about 90 s), every agent is served as `unknown` with the task "no update from Multica", which the Pi draws as blocked, so old work never looks live. Each change between working and failing is logged once.
 
@@ -253,6 +273,14 @@ It reads the bridge's `GET /now` every `AGG_MUSIC_POLL` seconds (10), and at onc
 When the track's picture changes, the aggregator fetches it once (`GET /cover`, 8 MB at most), scales it to fill 200x200, cuts it at the centre, dithers each channel to three levels with the house pattern in the screen's phase and packs it as RGB565. That needs Pillow, like the camera; without it the page shows the record. A WebP picture is never decoded on the Pi: Raspbian's WebP library needs a newer CPU than the B+'s, and the process dies (SIGILL) instead of failing. So the bridge sends WebP pictures as JPEG, and a WebP that still arrives shows the record. On the B+ it takes about 160 ms for a 640x640 JPEG, once per track. A picture that fails to load shows the record and is tried again at the next read.
 
 The Pi's commands go on to the bridge as they come (`POST /previous`, `/play-pause`, `/next`, `/seek?to=<s>`, with the token), and the bridge's answer, once the player shows the change (half a second at most), is the page the Pi gets back. These are the only requests the aggregator sends that change anything anywhere. The aggregator does not ask the Pi for a login: on the Pi it listens on 127.0.0.1 only, but an aggregator on a lab server that listens on the network lets anyone who reaches its port press the Music page's buttons.
+
+### Camera (Thingino)
+
+With `AGG_CAMERA_URL` set to a Thingino camera (`AGG_CAMERA_URL=http://10.5.0.2`, and `AGG_CAMERA_NAME=studio` for the name the page shows) and its API key stored, the aggregator adds a Camera page after the others. Create the key on the camera's web page (Web Interface settings, API Access, Generate New Key), then on the aggregator's machine run `sh ~/pi-dashboard/camera-token.sh`: it asks for the key at a hidden prompt, keeps it in `~/.config/pi-dashboard/camera.env` (mode 600) and nowhere else, and restarts the aggregator. Please don't paste the key in a chat or an issue. Without a key the page says `NO LOGIN`, and the camera is never asked.
+
+The aggregator only ever sends `GET /x/ch1.jpg` to the camera, with the key in the `X-API-Key` header: a JPEG of Thingino's 640x360 stream. As for the printer's camera, `GET /frame.rgb565` answers at once with the latest frame, or 503 when there is none from the last 2 s, and asks for the next one, so snapshots are taken only while the Pi asks for them and the camera costs nothing while the page is not shown. A frame is the snapshot decoded by libjpeg, scaled to 480x270 (nearest neighbour: bilinear costs the B+ 46 ms more a frame) and packed as RGB565 by Pillow. Each snapshot sets the page's state: refused (401 or 403) is `denied`, any other failure to get one (no answer, a timeout, another HTTP error) is `offline`, and one that came is `live`, also when it does not decode (the Pi then says the frames stopped). While the page is shown the Pi keeps asking, so the picture comes back on its own once the camera does.
+
+A Thingino API key is a full credential for the camera, not a read-only one: treat it like its password. It lives only on the aggregator's machine, and it and the pictures cross the LAN in clear over HTTP. The aggregator does not ask the Pi for a login for `GET /frame.rgb565`: on the Pi it listens on 127.0.0.1 only, but an aggregator on a lab server that listens on the network shows the camera to anyone who reaches its port.
 
 ### Lab (ProxMenux)
 
@@ -327,6 +355,16 @@ With the Printer page and its camera in colour (a separate dashboard and aggrega
 
 A frame costs the aggregator about 110 ms of CPU: the snapshot over HTTP about 19 ms and its conversion 92 ms (decoding the JPEG in colour at half size, scaling, packing into RGB565; bilinear scaling would add 20 ms for no visible difference). The dashboard only copies the lines that changed. So the B+ tops out near 4 frames a second, held back by decoding the JPEG (45 ms) and packing the colours (40 ms); the camera itself sends about 7.5 a second. The earlier halftone frames cost about a third less (26.6 % of the Pi at 2 a second), at the price of the colours. While the Printer page is not shown, the camera costs nothing. RSS: the dashboard 12.3 MB; the aggregator 18.4 MB, 23.4 MB once the camera has loaded Pillow.
 
+The Camera page, measured on 2026-12-10 with a stand-in for the camera on the Pi itself that answers `/x/ch1.jpg` with 640x360 JPEGs of the design's stand-in room, about 29 kB each and each one different, as a live camera's are (a separate dashboard and aggregator, the panel turned 180°, CPU from `/proc/<pid>/stat`; "whole Pi" includes the live aggregator's own polls and the stand-in, about 1 %):
+
+| Frames (`DASH_CAMERA_PAGE`) | Dashboard CPU | Aggregator CPU | Whole Pi busy | Lines sent |
+|---|---|---|---|---|
+| 1 a second (`1.0`) | 3.8 % | 16.2 % | 31.1 % | 291 /s |
+| 1.5 a second (`0.67`, the default) | 5.7 % | 24.3 % | 40.9 % | 435 /s |
+| 2 a second (`0.5`) | 7.6 % | 32.1 % | 52.8 % | 580 /s |
+
+A frame costs the aggregator about 160 ms of CPU, 133 ms of it the conversion; the dashboard about 38 ms, most of it copying the frame's 259 kB (about 5 ms a copy on the B+) and turning it for the upside-down panel. The design asks for 2 frames a second within half the Pi; that takes 53 %, so the default is the most that fits. RSS: the dashboard 14.0 MB, the aggregator 24.2 MB.
+
 The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 
 The draw times and the rows-page CPU figures above were measured with the earlier layout: a status bar with a clock, 8 rows of 30 px and a tab bar.
@@ -343,7 +381,7 @@ The draw times and the rows-page CPU figures above were measured with the earlie
 ## Development
 
 ```sh
-python3 -m unittest        # tests, standard library only; the camera and Music cover tests need Pillow and are skipped without it
+python3 -m unittest        # tests, standard library only; the camera, Camera page and Music cover tests need Pillow and are skipped without it
 uvx ruff check . && uvx ruff format --check .
 shellcheck deploy/*.sh
 python3 assets/agents/tools/preview.py --check      # needs the Pi's console fonts, see --fonts

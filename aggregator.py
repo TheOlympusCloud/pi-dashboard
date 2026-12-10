@@ -22,6 +22,10 @@ AGG_MUSIC_POLL seconds, and at once while the Pi asks for GET /music.json. The P
 /music/play-pause, /music/next, /music/seek?to=<s>) are passed on to the bridge; they are the only requests this
 process sends that change something.
 
+Camera: with AGG_CAMERA_URL, a Camera page shows a Thingino camera live: its 640x360 stream's snapshots, read with
+the API key in CAMERA_KEY, are served to the Pi in colour, GET /frame.rgb565, while the Pi asks for them (needs
+Pillow). The page's state follows the last snapshot: live, offline, denied (the key refused), or no login (no key).
+
 Pages that have no live source (Printer without AGG_PRINTER_URL, Lab without AGG_PROXMENUX_URL) come from the static
 file in AGG_STATIC.
 """
@@ -77,6 +81,8 @@ TEMPS = (("nozzle", "extruder"), ("bed", "heater_bed"), ("chamber", "temperature
 MAX_LANES = 8
 CAMERA = (320, 180)  # the camera's area on the Pi's Printer page, in pixels
 CAMERA_FRESH = 2.0  # seconds a camera frame is served as live
+CAMERA_PAGE = (480, 270)  # the picture on the Pi's Camera page, in pixels
+THINGINO_SNAPSHOT = "/x/ch1.jpg"  # a JPEG of Thingino's second stream, 640x360; needs a session or an API key
 COVER, COVER_Y = (200, 200), 30  # the Music page's cover and its top row on the screen
 MAX_COVER = 8 << 20  # bytes of one cover picture
 MUSIC_STALE_POLLS = 2  # failed bridge reads in a row after which hades is served as offline
@@ -260,7 +266,7 @@ def publish(feed, static):
     """Rebuilds feed["body"] from the latest live pages."""
     with PUBLISH:
         live = [feed.get("served", {"title": "Agents", "agents": []})]
-        live += [feed[k] for k in ("printer", "spools", "lab", "mining", "music") if k in feed]
+        live += [feed[k] for k in ("printer", "spools", "lab", "mining", "music", "camera_page") if k in feed]
         feed["body"] = json.dumps(document(static, *live)).encode()
 
 
@@ -1086,16 +1092,17 @@ def music_refresh(feed, static, music):
 
 
 class Camera:
-    """The printer's camera as frames for the Pi, grabbed only while the Pi asks for them.
+    """A camera as frames for the Pi (the printer's, or the Camera page's), grabbed only while the Pi asks for them.
 
     frame() answers the Pi: the last frame while it is fresh, and it asks for the next one; grab(), on the camera's
     own thread, takes a snapshot when one was asked for. So the Pi gets a frame at once, the frame rate follows its
-    requests, and the camera costs nothing while the Printer page is not shown. url is the snapshot URL, None
-    while unknown.
+    requests, and the camera costs nothing while its page is not shown. url is the snapshot URL, None while unknown;
+    size the frames' in pixels; headers go with each request. reached tells whether the last snapshot was answered.
     """
 
-    def __init__(self):
-        self.url, self.error, self.clock = None, None, time.monotonic
+    def __init__(self, size=CAMERA, headers=None, label="camera"):
+        self.url, self.size, self.headers, self.label = None, size, headers, label
+        self.error, self.reached, self.clock = None, False, time.monotonic
         self.wanted, self.last = threading.Event(), (-math.inf, None)
 
     def frame(self):
@@ -1108,32 +1115,60 @@ class Camera:
         if not self.wanted.is_set():
             return False
         self.wanted.clear()
-        url, shot, self.error = self.url, None, None
+        url, shot, self.error, reached = self.url, None, None, False
         try:
-            shot = colour_frame(http_get(url, 3, MAX_SNAPSHOT)) if url else None
+            if url:
+                snapshot = http_get(url, 3, MAX_SNAPSHOT, self.headers)
+                reached = True
+                shot = colour_frame(snapshot, self.size)
         except Exception as e:  # noqa: BLE001 - no frame rather than an old one
             self.error = e
-        self.last = (self.clock(), shot)
+        self.last, self.reached = (self.clock(), shot), reached
         return True
 
-    def run(self):
+    def run(self, grabbed=None):
+        """Grabs a snapshot whenever one is asked for, then calls grabbed(), if given; logs each change between
+        working and failing."""
         failing = None
         while True:
             self.wanted.wait()
             self.grab()
+            if grabbed:
+                grabbed()
             if (self.error is not None) != failing:
                 failing = self.error is not None
-                print(f"camera: {type(self.error).__name__}: {self.error}" if failing else "camera: ok", flush=True)
+                why = f"{type(self.error).__name__}: {self.error}" if failing else "ok"
+                print(f"{self.label}: {why}", flush=True)
+
+
+def camera_state(camera):
+    """The Camera page's state after the last snapshot: no login without a key, denied when the camera refused the
+    key, offline when it did not answer, else live (also before the first snapshot, and when a snapshot could not be
+    decoded: the Pi then says the frames stopped)."""
+    if not camera.headers:
+        return "no login"
+    if camera.reached or camera.error is None:
+        return "live"
+    return "denied" if isinstance(camera.error, PermissionError) else "offline"
+
+
+def camera_refresh(feed, static, camera, name):
+    """Rebuilds the Camera page, and publishes it only when it changed: called after every snapshot."""
+    page = {"name": name, "state": camera_state(camera), "frame": "frame.rgb565"}
+    if feed.get("camera_page", {}).get("camera") != page:
+        feed["camera_page"] = {"title": "Camera", "camera": page}
+        publish(feed, static)
 
 
 def make_server(host, port, feed):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            path, camera, music = self.path.split("?")[0], feed.get("camera"), feed.get("music_bridge")
+            path, music = self.path.split("?")[0], feed.get("music_bridge")
+            camera = {"/camera.rgb565": feed.get("camera"), "/frame.rgb565": feed.get("camera_view")}.get(path)
             cover = music and music.cover
             if path == "/dashboard.json":
                 body, kind = feed["body"], "application/json"
-            elif path == "/camera.rgb565" and camera:
+            elif camera:
                 body, kind = camera.frame(), "application/octet-stream"
                 if body is None:
                     self.send_error(503)  # no fresh frame yet: one is being grabbed
@@ -1231,6 +1266,25 @@ def main():
         covers = importlib.util.find_spec("PIL") is not None
         feed["music_bridge"] = music = Music(call, music_host(music_url), covers)
         feed["music"] = {"title": "Music", "music": music.page()}
+    view_url = os.environ.get("AGG_CAMERA_URL")
+    if view_url:
+        parts, key = urllib.parse.urlsplit(view_url), os.environ.get("CAMERA_KEY", "").strip()
+        if parts.scheme not in ("https", "http") or not parts.hostname:
+            raise ValueError("AGG_CAMERA_URL must be http(s)://host[:port]")
+        if any(c in key for c in "\r\n"):  # http.client would refuse the header: the page asks for a key again
+            print("camera page: CAMERA_KEY has a line break", flush=True)
+            key = ""
+        view = Camera(CAMERA_PAGE, {"X-API-Key": key} if key else None, "camera page")
+        view.url = view_url.rstrip("/") + THINGINO_SNAPSHOT
+        feed["camera_view"] = view
+        grabbed = functools.partial(camera_refresh, feed, static, view, os.environ.get("AGG_CAMERA_NAME") or "camera")
+        grabbed()
+        if not key:
+            print("camera page: no CAMERA_KEY, store one with camera-token.sh", flush=True)
+        elif importlib.util.find_spec("PIL"):
+            threading.Thread(target=view.run, args=(grabbed,), daemon=True).start()
+        else:
+            print("camera page: off, Pillow is not installed", flush=True)
     publish(feed, static)
 
     def poll_forever(name, step, every, sleep=time.sleep):

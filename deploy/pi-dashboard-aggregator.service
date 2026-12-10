@@ -13,6 +13,8 @@ EnvironmentFile=%h/.config/pi-dashboard/multica.env
 EnvironmentFile=-%h/.config/pi-dashboard/proxmenux.env
 # MUSIC_TOKEN, the music bridge's on hades; optional: without it hades refuses the reads and shows as offline
 EnvironmentFile=-%h/.config/pi-dashboard/music.env
+# CAMERA_KEY, the Camera page's Thingino API key; optional: without it the page says it waits for one
+EnvironmentFile=-%h/.config/pi-dashboard/camera.env
 Restart=always
 RestartSec=10
 

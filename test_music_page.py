@@ -162,9 +162,9 @@ class DashboardTest(unittest.TestCase):
         dash.page = 1
         return dash
 
-    def test_six_pages_and_a_music_page(self):
+    def test_seven_pages_and_a_music_page(self):
         doc = {"pages": [{"title": str(k), "items": []} for k in range(7)] + [{"title": "M", "music": SAMPLE}]}
-        self.assertEqual(len(d.normalise(doc)), 6)
+        self.assertEqual(len(d.normalise(doc)), 7)
         self.assertIsInstance(d.normalise({"pages": [{"title": "M", "music": SAMPLE}]})[0][2], mp.Music)
 
     def test_a_press_on_a_button_is_its_command_never_a_swipe(self):
