@@ -363,7 +363,7 @@ The Camera page, measured on 2026-12-10 with a stand-in for the camera on the Pi
 | 1.5 a second (`0.67`, the default) | 5.7 % | 24.3 % | 40.9 % | 435 /s |
 | 2 a second (`0.5`) | 7.6 % | 32.1 % | 52.8 % | 580 /s |
 
-A frame costs the aggregator about 160 ms of CPU, 133 ms of it the conversion; the dashboard about 38 ms, most of it copying the frame's 259 kB (about 5 ms a copy on the B+) and turning it for the upside-down panel. The design asks for 2 frames a second within half the Pi; that takes 53 %, so the default is the most that fits. RSS: the dashboard 14.0 MB, the aggregator 24.2 MB.
+A frame costs the aggregator about 160 ms of CPU, 133 ms of it the conversion; the dashboard about 38 ms, most of it copying the frame's 259 kB (about 5 ms a copy on the B+) and turning it for the upside-down panel. The design asks for 2 frames a second within half the Pi; that takes 53 %, so the default is the most that fits. With the studio's camera itself (640x360 JPEGs of about 45 kB) at the default, 60 s on 2026-12-10: the dashboard 6.8 %, the aggregator 24.7 %, the whole Pi 43.5 %, 435 lines/s. RSS: the dashboard 14.0 MB, the aggregator 24.2 MB.
 
 The panel shows at most about 10 updates of 185 lines a second (fbtft waits 40 ms before it sends, and 185 lines take about 45 ms over SPI). The scene's dearest move is the halo's glow, about 100 lines a frame, so it sweeps now and then instead of spinning all the time.
 
